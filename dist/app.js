@@ -1,7 +1,7 @@
 import {
   accountStatuses, activityKey, activityStatuses, asTimestamp, attendanceStatuses,
   disciplines, escapeHTML as html, eventCalendar, memberRoles, noticeKinds,
-  parseAccountsCsv, parseAttendanceCsv, rooms,
+  parseAccountsCsv, parseAttendanceCsv, rooms, notificationCount,
 } from "./content.js";
 import { config } from "./config.js";
 import * as api from "./backend.js";
@@ -24,7 +24,7 @@ const toastElement = document.getElementById("toast");
 const menu = document.getElementById("main-nav-links");
 const menuButton = document.querySelector(".menu-toggle");
 const contentViews = new Set(["home", "events", "announcements", "event", "notice"]);
-const allViews = new Set([...contentViews, "account", "join", "chat", "officer", "attendance"]);
+const allViews = new Set([...contentViews, "account", "join", "chat", "officer", "attendance", "organization"]);
 const adminSections = ["announcements", "events", "approvals", "applications", "roles", "attendance"];
 const blankContent = () => ({ events: [], announcements: [] });
 try {
@@ -55,6 +55,9 @@ const state = {
   attendanceProfiles: new Map(),
   attendanceSearch: "",
   accountSearch: "",
+  notifications: { counts: {}, items: [], watermark: 0 },
+  notificationError: false,
+  organization: { loaded: false, records: [], error: false },
 };
 const uuidPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 let route = readRoute();
@@ -76,6 +79,11 @@ const attendanceRequests = new Map();
 let signingUp = false;
 let pendingConfirmation;
 let dirtyForm;
+let notificationRequest;
+let notificationMarking = false;
+let organizationRequest;
+let noticePdfUrl;
+let notificationEpoch = 0;
 
 function readRoute() {
   const [name = "home", param = "", target = "", activityId = ""] = location.hash.slice(1).split("/");
@@ -164,6 +172,7 @@ function renderPage(focus = false) {
     chat: () => view.chatPage(state, chatRoom()),
     officer: () => personRoute() ? view.individualAttendancePage(state, personRoute()) : view.officerPage(state, adminTab(), attendanceView()),
     attendance: () => view.attendancePage(state),
+    organization: () => view.organizationPage(state),
   };
   appView.innerHTML = (contentViews.has(route.name) ? view.siteStatus(state.connection) : "") + pages[route.name]();
   if (focus || opening) animateEntry(appView);
@@ -178,7 +187,8 @@ function renderPage(focus = false) {
   });
   document.getElementById("admin-nav").hidden = !state.officer;
   const activeLink = menu.querySelector("[aria-current=page]");
-  document.getElementById("nav-page-name").textContent = activeLink?.textContent.trim() || "Your workspace";
+  document.getElementById("nav-page-name").textContent = activeLink?.dataset.navLabel || activeLink?.textContent.trim() || "Your workspace";
+  paintNotificationBadges();
 
   if (route.name === "chat" && state.chat?.room === chatRoom()) {
     renderChat(state.chat, previousScroll === undefined);
@@ -193,6 +203,14 @@ function renderPage(focus = false) {
 }
 
 function clearMemberData() {
+  notificationEpoch++;
+  notificationRequest = null;
+  notificationMarking = false;
+  organizationRequest = null;
+  state.notifications = {counts:{},items:[],watermark:0};
+  state.notificationError = false;
+  state.organization = {loaded:false,records:[],error:false};
+  paintNotificationBadges();
   pendingContent = null;
   pendingAttendance = null;
   lastContentLoad = 0;
@@ -298,7 +316,13 @@ function offerInstall() {
     + '<div class="button-row">' + view.action("Later", "close-dialog") + view.action("Install app", "accept-install", "primary") + '</div>');
 }
 
+function releaseNoticePdf() {
+  if (noticePdfUrl) URL.revokeObjectURL(noticePdfUrl);
+  noticePdfUrl = null;
+}
 function showDialog(kind, title, content) {
+  if (kind !== "notice-preview") releaseNoticePdf();
+  dialog.classList.toggle("document-preview", kind === "notice-preview");
   if (dirtyForm && dialogContent.contains(dirtyForm)) clearDirty();
   dialogKind = kind;
   document.getElementById("dialog-title").textContent = title;
@@ -390,7 +414,7 @@ async function refreshAccount({ quiet = false } = {}) {
   const userId = state.session?.user.id;
   if (!userId) return;
   const sequence = ++accessVersion;
-  const original = [state.officer?.display_name, state.application?.status, state.accessError].join("|");
+  const original = [state.officer?.display_name, state.application?.status, state.application?.member_role, state.application?.member_position, state.accessError].join("|");
   const hadAccess = memberAccess();
   const wasOfficer = Boolean(state.officer);
   if (!quiet && !hadAccess) {
@@ -427,10 +451,11 @@ async function refreshAccount({ quiet = false } = {}) {
     officerRequests.clear();
     closeDialog();
   }
-  const changed = original !== [state.officer?.display_name, state.application?.status, state.accessError].join("|");
+  const changed = original !== [state.officer?.display_name, state.application?.status, state.application?.member_role, state.application?.member_position, state.accessError].join("|");
   if (!quiet || changed) renderPage();
   if (allowed && !hadAccess) {
     void refreshContent();
+    void refreshNotifications(true);
     if (!state.officer && state.application?.status === "approved") installCandidate = userId;
     offerInstall();
   }
@@ -491,10 +516,13 @@ function routeChanged() {
   }
   if (route.name === "attendance") void refreshAttendance();
   if (personRoute()) void refreshMemberAttendance(personRoute());
+  if (route.name === "organization") void refreshOrganization();
   syncPrivateView();
+  void refreshNotifications(true);
 }
 
 function syncPrivateView() {
+  if (api.client && memberAccess() && route.name === "organization" && !state.organization.loaded && !state.organization.error) void refreshOrganization();
   if (api.client && route.name === "attendance" && memberAccess() && !state.attendance && !state.attendanceError) {
     void refreshAttendance();
   }
@@ -543,6 +571,7 @@ function renderOfficerResults(section) {
   if (route.name !== "officer" || adminTab() !== section) return;
   const results = document.getElementById("officer-results");
   if (results) results.innerHTML = view.officerResults(state, section, attendanceView());
+  paintNotificationBadges();
   const count = document.getElementById("approval-count");
   if (count && section === "approvals") count.textContent = state.officerData.approvals?.length ?? "—";
 }
@@ -601,6 +630,7 @@ function startChat(room) {
     if (!active.messages.has(message.id)) {
       active.messages.set(message.id, message);
       renderChat(active, message.sender_id === state.session?.user.id);
+      void refreshNotifications(true);
     }
   }, (status) => {
     if (state.chat !== active) return;
@@ -682,6 +712,149 @@ async function installApp() {
   </ul>`);
 }
 
+function paintNotificationBadges() {
+  const counts = state.notifications.counts || {};
+  const total = Object.values(counts).reduce((sum,n)=>sum + Number(n),0);
+  document.querySelectorAll("[data-nav], [data-notification-key], .notification-button").forEach(node => {
+    const key = node.dataset.notificationKey || node.dataset.nav;
+    const count = key ? notificationCount(counts,key) : total;
+    if (!node.dataset.navLabel) node.dataset.navLabel = node.textContent.trim();
+    let badge = node.querySelector(".module-notification-badge");
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "module-notification-badge";
+      node.append(badge);
+    }
+    badge.hidden = !count;
+    badge.textContent = count > 99 ? "99+" : String(count);
+    badge.setAttribute("aria-label", count + " unread");
+    if (node.classList.contains("notification-button")) node.setAttribute("aria-label", count ? "Notifications, " + count + " unread" : "Notifications");
+  });
+}
+
+async function refreshOrganization() {
+  if (!api.client || !memberAccess()) return;
+  if (organizationRequest) return organizationRequest.catch(()=>{});
+  const epoch = notificationEpoch;
+  const request = api.organizationChart();
+  organizationRequest = request;
+  try {
+    const records = await request;
+    if (epoch === notificationEpoch && memberAccess()) state.organization = {loaded:true,records,error:false};
+  } catch {
+    if (epoch === notificationEpoch && memberAccess()) state.organization = {...state.organization,error:true};
+  } finally {
+    if (organizationRequest === request) {
+      organizationRequest = null;
+      if (route.name === "organization" && memberAccess()) renderPage();
+    }
+  }
+}
+
+function activeNotificationScope() {
+  if (route.name === "chat") return {modules:["chat-" + chatRoom()]};
+  if (route.name === "attendance") return {modules:["attendance"]};
+  if (route.name === "events") return {modules:["events"]};
+  if (route.name === "event" && currentRecord()) return {modules:["events"],destination:"event/" + route.param};
+  if (route.name === "announcements") return {modules:[route.param === "meeting" ? "meetings" : route.param === "minutes" ? "minutes" : "announcements"]};
+  if (route.name === "notice" && currentRecord()) return {modules:[currentRecord().kind === "meeting" ? "meetings" : currentRecord().kind === "minutes" ? "minutes" : "announcements"],destination:"notice/" + route.param};
+  if (route.name === "account" || route.name === "join") return {modules:["account"]};
+  if (route.name === "organization") return {modules:["organization"]};
+  if (route.name === "officer" && state.officer) {
+    if (personRoute()) return null;
+    const section = adminTab();
+    return {modules:section === "announcements" ? ["announcements","meetings","minutes"] : section === "events" ? ["events"] : section === "attendance" ? ["admin-attendance"] : [section]};
+  }
+  return null;
+}
+async function markVisibleNotifications(snapshot) {
+  if (notificationMarking || !memberAccess() || document.visibilityState !== "visible" || dialog.open || dirtyForm) return;
+  const scope = activeNotificationScope();
+  if (!scope || !scope.modules.some(key=>Number(snapshot.counts?.[key]) > 0)) return;
+  if (scope.destination && !(snapshot.items || []).some(item=>item.route===scope.destination&&!item.read_at)) return;
+  const epoch = notificationEpoch;
+  const routeHash = location.hash;
+  const activeChat = state.chat;
+  notificationMarking = true;
+  try {
+    let ready = true;
+    if (contentViews.has(route.name)) {
+      await refreshContent(true);
+      ready = state.connection === "ready" && (!["notice","event"].includes(route.name) || Boolean(currentRecord()));
+    } else if (route.name === "attendance") {
+      if (pendingAttendance) await pendingAttendance.catch(()=>{});
+      else await refreshAttendance();
+      ready = Boolean(state.attendance) && !state.attendanceError;
+    } else if (route.name === "chat") {
+      if (!activeChat || activeChat.loading) return;
+      await refreshChat(activeChat);
+      ready = state.chat === activeChat && activeChat.initialized && !activeChat.error;
+    } else if (route.name === "organization") {
+      await refreshOrganization();
+      ready = state.organization.loaded && !state.organization.error;
+    } else if (route.name === "officer") {
+      // Do not reset an admin's editable attendance forms in the background.
+      const section=adminTab();
+      if (officerRequests.has(section)) return;
+      await refreshOfficer(section);
+      ready = Boolean(state.officerData[section]) && !state.officerError[section];
+    } else if (route.name === "account" || route.name === "join") {
+      await refreshAccount({quiet:true});
+      ready = !state.accessError && !state.accessLoading;
+    }
+    if (!ready || epoch !== notificationEpoch || location.hash !== routeHash || !memberAccess() ||
+      document.visibilityState !== "visible" || dialog.open || dirtyForm) return;
+    await api.markNotificationsRead({...scope,through: snapshot.watermark});
+    if (epoch === notificationEpoch) await refreshNotifications();
+  } catch {
+    // Badges stay unread and can be cleared after reconnection.
+  } finally {
+    if (epoch === notificationEpoch) notificationMarking = false;
+  }
+}
+
+async function refreshNotifications(readVisible = false) {
+  if (!api.client || !memberAccess()) return;
+  const epoch = notificationEpoch;
+  if (notificationRequest) {
+    await notificationRequest.catch(()=>{});
+    if (readVisible && epoch === notificationEpoch) void markVisibleNotifications(state.notifications);
+    return;
+  }
+  const request = api.notificationSnapshot();
+  notificationRequest = request;
+  try {
+    const snapshot = await request;
+    if (epoch !== notificationEpoch || !memberAccess()) return;
+    state.notifications = snapshot || {counts:{},items:[],watermark:0};
+    state.notificationError = false;
+  } catch {
+    if (epoch === notificationEpoch) state.notificationError = true;
+  } finally {
+    if (notificationRequest === request) {
+      notificationRequest = null;
+      paintNotificationBadges();
+      if (dialogKind === "notification-center" && dialog.open) dialogContent.innerHTML = view.notificationCenter(state.notifications,state.notificationError);
+    }
+  }
+  if (readVisible && epoch === notificationEpoch && !state.notificationError) void markVisibleNotifications(state.notifications);
+}
+
+async function markNotificationRead(id = null) {
+  if (!memberAccess()) return;
+  const epoch = notificationEpoch, through = state.notifications.watermark;
+  if (!through) return;
+  try {
+    await api.markNotificationsRead({through,id});
+    if (epoch === notificationEpoch) await refreshNotifications();
+  } catch(error) { showToast(errorMessage(error)); }
+}
+async function openNotificationCenter() {
+  if (!memberAccess()) return notificationSettings();
+  showDialog("notification-center","Notifications",view.notificationCenter(state.notifications,state.notificationError));
+  await refreshNotifications();
+}
+
 async function notificationSettings() {
   const show = (body) => showDialog("notifications", "Phone notifications", body);
   if (!api.client || !api.pushConfigured) {
@@ -701,12 +874,12 @@ async function notificationSettings() {
     const { local, registered } = await api.localPushStatus();
     if (dialogKind !== "notifications") return;
     if (registered && Notification.permission === "granted") {
-      show('<p>Notifications are on for this device. Approval, meeting, event, announcement and attendance updates can appear when YAPAC is closed.</p><div class="button-row">' + view.action("Turn off", "disable-push") + "</div>");
+      show('<p>Notifications are on for this device. Chat, account approval, meeting, event, announcement and attendance updates can appear when YAPAC is closed.</p><div class="button-row">' + view.action("Turn off", "disable-push") + "</div>");
       return;
     }
     const message = Notification.permission === "denied"
       ? "Notifications are blocked on this device. Allow them in your device or browser settings, then try again."
-      : "Get phone alerts for account approval, campus updates, events and attendance.";
+      : "Get phone alerts for chat, account approval, campus updates, events and attendance.";
     show("<p>" + message + '</p><div class="button-row">' + view.action("Enable on this device", "enable-push", "primary")
       + (local ? view.action("Clear device subscription", "disable-push") : "") + "</div>");
   } catch (error) {
@@ -796,6 +969,23 @@ function downloadCurrentEvent() {
   downloadBlob(new Blob([eventCalendar(event)], { type: "text/calendar;charset=utf-8" }), "YAPAC-event.ics");
 }
 
+async function viewCurrentNotice(button) {
+  const record = currentRecord();
+  if (!api.client || !memberAccess() || record?.kind !== "meeting" || !record.attachment_path?.endsWith(".pdf")) return;
+  const epoch = notificationEpoch, savedRoute = location.hash;
+  releaseNoticePdf();
+  showDialog("notice-preview","Meeting notice",'<p role="status">Loading the protected PDF…</p>');
+  button.disabled = true;
+  try {
+    const file = await api.downloadNoticeDocument(record.attachment_path);
+    if (epoch !== notificationEpoch || !memberAccess() || location.hash !== savedRoute || dialogKind !== "notice-preview" || !dialog.open) return;
+    noticePdfUrl = URL.createObjectURL(new Blob([file],{type:"application/pdf"}));
+    dialogContent.innerHTML = '<div class="pdf-preview-heading"><strong>' + html(record.title) + '</strong><a class="button button-outline" target="_blank" rel="noopener" href="' + html(noticePdfUrl) + '">Open PDF viewer ↗</a></div>' +
+      '<iframe class="notice-pdf-frame" title="Meeting notice PDF" src="' + html(noticePdfUrl) + '"></iframe><p class="form-note">If the preview is blank on your device, use Open PDF viewer.</p>';
+  } catch(error) {
+    if (dialogKind === "notice-preview" && dialog.open) dialogContent.innerHTML = '<p class="form-feedback">' + html(errorMessage(error)) + '</p>';
+  } finally { button.disabled = false; }
+}
 async function downloadCurrentNotice(button) {
   const record = currentRecord();
   const path = record?.attachment_path;
@@ -866,6 +1056,10 @@ const actions = {
   "close-dialog": requestDialogClose,
   install: installApp,
   notifications: notificationSettings,
+  "notification-center": openNotificationCenter,
+  "refresh-notifications": () => refreshNotifications(),
+  "read-all-notifications": () => markNotificationRead(),
+  "refresh-organization": refreshOrganization,
   "enable-push": (button) => changePush(button, true),
   "disable-push": (button) => changePush(button, false),
   "show-signin": () => {
@@ -952,6 +1146,7 @@ const actions = {
   }),
   "download-event": downloadCurrentEvent,
   "download-document": downloadCurrentNotice,
+  "view-notice-document": viewCurrentNotice,
   "print-notice": printCurrentNotice,
   "copy-link": copyLink,
   "older-chat": async (button) => {
@@ -1220,6 +1415,8 @@ document.addEventListener("click", async (event) => {
     discardRosterChanges(() => { location.hash = link.hash; });
     return;
   }
+  if (link?.dataset.notificationId) void markNotificationRead(Number(link.dataset.notificationId));
+  if (link && link.hash === location.hash && link.dataset.nav) void refreshNotifications(true);
   if (link && dialog.open) closeDialog();
   if (link) closeMenu();
   const filter = event.target.closest("[data-filter]");
@@ -1346,6 +1543,8 @@ confirmDialog.addEventListener("close", () => {
 dialog.addEventListener("close", () => {
   if (dialog.open) return;
   dialogContent.replaceChildren();
+  releaseNoticePdf();
+  dialog.classList.remove("document-preview");
   dialogKind = "";
   editContext = null;
   activityStatusContext = null;
@@ -1355,6 +1554,7 @@ dialog.addEventListener("close", () => {
 
 window.addEventListener("hashchange", routeChanged);
 window.addEventListener("online", () => {
+  void refreshNotifications(true);
   void refreshContent(true);
   if (state.session) void refreshAccount({ quiet: true });
   if (state.chat) void refreshChat(state.chat);
@@ -1370,6 +1570,7 @@ window.addEventListener("appinstalled", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
+  void refreshNotifications(route.name !== "officer");
   if (state.session && !state.accessLoading) void refreshAccount({ quiet: true });
   if (api.client && memberAccess() && Date.now() - lastContentLoad > 45000) void refreshContent();
   if (state.chat) void refreshChat(state.chat);
@@ -1383,6 +1584,7 @@ renderPage();
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data?.type !== "yapac-open-notification") return;
+    void refreshNotifications(true);
     if (route.name === "account" || !memberAccess()) void refreshAccount({ quiet: true });
     else if (route.name === "attendance") void refreshAttendance();
     else void refreshContent(true);
@@ -1392,6 +1594,9 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   });
 }
 if (api.client) {
+  setInterval(() => {
+    if (memberAccess() && document.visibilityState === "visible") void refreshNotifications(route.name !== "officer");
+  }, 12000);
   setInterval(() => {
     if (state.session && state.application?.status === "pending" && !state.accessLoading && document.visibilityState === "visible") void refreshAccount({ quiet: true });
   }, 20000);

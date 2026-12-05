@@ -1,10 +1,10 @@
-const CACHE_VERSION = "6";
+const CACHE_VERSION = "7";
 const CACHE_PREFIX = "yapac-" + self.registration.scope + "-";
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const SHELL = [
   "./", "./index.html", "./styles.css", "./app.js", "./content.js", "./backend.js",
   "./config.js", "./views.js", "./manifest.webmanifest", "./vendor/supabase.js",
-  "./assets/yapac-seal.png", "./assets/icon-192.png",
+  "./assets/yapac-seal.png", "./assets/organization-header.webp", "./assets/icon-192.png",
   "./assets/fonts/dm-sans.woff2", "./assets/fonts/newsreader.woff2",
   "./assets/icon-512.png", "./assets/accounts-template.csv", "./assets/attendance-template.csv",
 ].map((path) => new URL(path, self.registration.scope).href);
@@ -51,21 +51,22 @@ self.addEventListener("push", (event) => {
   }
   const isId = (value) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
   const announcementId = isId(payload.announcementId) ? payload.announcementId : "";
-  const type = ["attendance", "account", "event"].includes(payload.type) ? payload.type : "announcement";
+  const type = ["attendance", "account", "event", "inbox"].includes(payload.type) ? payload.type : "announcement";
   const eventId = isId(payload.eventId) ? payload.eventId : "";
+  const inboxRoute = /^(?:chat\/(?:general|rehearsals)|officer\/(?:approvals|applications|roles|attendance)|account|organization)$/.test(payload.route ?? "") ? payload.route : "home";
   const notificationTag = isId(payload.dispatchId) ? payload.dispatchId : announcementId || "yapac-announcement";
   event.waitUntil(self.registration.showNotification(payload.title || "YAPAC announcement", {
     body: payload.body || "Open the app to read the latest announcements.",
     icon: new URL("./assets/icon-192.png", self.registration.scope).href,
     tag: notificationTag,
-    data: { announcementId, eventId, type },
+    data: { announcementId, eventId, type, inboxRoute },
   }));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const { announcementId, attendance, eventId, type } = event.notification.data ?? {};
-  const path = attendance || type === "attendance" ? "./#attendance" : type === "account" ? "./#account" : type === "event" ? (eventId ? "./#event/" + encodeURIComponent(eventId) : "./#events") : announcementId ? "./#notice/" + encodeURIComponent(announcementId) : "./#announcements";
+  const { announcementId, attendance, eventId, type, inboxRoute } = event.notification.data ?? {};
+  const path = type === "inbox" ? "./#" + (/^(?:chat\/(?:general|rehearsals)|officer\/(?:approvals|applications|roles|attendance)|account|organization)$/.test(inboxRoute ?? "") ? inboxRoute : "home") : attendance || type === "attendance" ? "./#attendance" : type === "account" ? "./#account" : type === "event" ? (eventId ? "./#event/" + encodeURIComponent(eventId) : "./#events") : announcementId ? "./#notice/" + encodeURIComponent(announcementId) : "./#announcements";
   const destination = new URL(path, self.registration.scope).href;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

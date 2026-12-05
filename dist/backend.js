@@ -317,3 +317,16 @@ export async function disableDeviceNotifications() {
     // A deactivated endpoint is removed from Supabase when the push service reports it as gone.
   }
 }
+
+// Durable notifications are independent of browser push permission.
+export function notificationSnapshot() {
+  return checked(client.rpc("yapac_notification_snapshot"));
+}
+export function markNotificationsRead({modules = null, through, id = null, destination = null}) {
+  return checked(client.rpc("yapac_mark_notifications_read", {
+    module_keys: modules, through_id: through, only_id: id, destination,
+  }));
+}
+export function organizationChart() {
+  return rpcList("yapac_organization_chart", {});
+}

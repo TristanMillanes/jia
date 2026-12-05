@@ -1,7 +1,7 @@
 import {
   accountStatuses, activityKey, activityStatuses, asLocalInput, attendanceIsOpen, attendanceStatuses,
   clock, dateTime, day, disciplines, escapeHTML as html,
-  formatManila, memberRoles, noticeKinds, officerPositions, rooms,
+  formatManila, memberRoles, noticeKinds, officerPositions, rooms, notificationModules, notificationIcons, safeNotificationRoute,
 } from "./content.js";
 
 export const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -83,12 +83,12 @@ export function home(state) {
     <div class="hero-art" aria-hidden="true"><span class="hero-orbit orbit-one"></span><span class="hero-orbit orbit-two"></span><img src="./assets/yapac-seal.png" alt=""></div>
   </section>
   <div class="dashboard-metrics">${metrics.map(([symbol, label, count, link]) => `<a href="#${link}" class="metric-card"><span class="metric-symbol">${icon(symbol)}</span><div><p>${label}</p><strong>${count}</strong></div><span class="metric-arrow" aria-hidden="true">↗</span></a>`).join("")}</div>
-  <div class="dashboard-quick"><div><span class="quick-icon">${icon("bell")}</span><div><strong>Never miss an update</strong><p>Enable phone alerts for meetings, events and attendance.</p></div></div>${action("Notification settings", "notifications", "outline")}</div>
+  <div class="dashboard-quick"><div><span class="quick-icon">${icon("bell")}</span><div><strong>Never miss an update</strong><p>See unread campus updates and phone-alert settings.</p></div></div>${action("Open notifications", "notification-center", "outline")}</div>
   <div class="section-grid">
     ${section("Upcoming events", "#events", eventList, "View all →")}
     ${section("Announcements", "#announcements", notices, "View all →")}
   </div>
-  <section class="dashboard-disciplines"><div class="section-head"><h2>Explore performing arts</h2></div><div class="discipline-grid">${Object.entries(disciplines).map(([key,label])=>`<a class="discipline-card" href="#events/${key}">${icon(key)}<span>${html(label)}</span></a>`).join("")}</div></section>
+  <section class="dashboard-org-link"><div><span class="section-tag">YAPAC LEADERSHIP</span><h2>Meet your organization officers</h2><p>View the current officer lineup and assigned positions for A.Y. 2026–2027.</p></div>${linkTo("organization", "View organization chart", "outline")}</section><section class="dashboard-disciplines"><div class="section-head"><h2>Explore performing arts</h2></div><div class="discipline-grid">${Object.entries(disciplines).map(([key,label])=>`<a class="discipline-card" href="#events/${key}">${icon(key)}<span>${html(label)}</span></a>`).join("")}</div></section>
   `;
 }
 
@@ -155,7 +155,7 @@ export function detail(kind, record, loading) {
   const print = record.kind === "meeting" ? action(icon("print") + " Print notice", "print-notice", "primary") : "";
   const save = isEvent ? action(icon("calendar") + " Add to calendar", "download-event", "primary") : "";
   const attachment = record.attachment_path
-    ? action(record.kind === "minutes" ? "Download minutes" : "Download notice PDF", "download-document", "primary") : "";
+    ? action(record.kind === "minutes" ? "Download minutes" : "View notice PDF", record.kind === "meeting" ? "view-notice-document" : "download-document", "primary") : "";
   return `<article class="content-width">${back}<div class="page-panel details">
     <p class="section-tag">${html(category)}${record.notice_no ? " · " + html(record.notice_no) : ""}</p>
     <div class="detail-heading"><h1>${html(record.title)}</h1>
@@ -205,7 +205,7 @@ function requestStatus(state) {
     suspended: "Your account is suspended. Contact a YAPAC officer about reactivating your access.",
   };
   const controls = status === "approved"
-    ? `<div class="button-row">${linkTo("chat", "Open member chat")}${action("Notifications", "notifications")}</div>`
+    ? `<div class="button-row">${linkTo("chat", "Open member chat")}${action("Notifications", "notification-center")}</div>`
     : status === "pending" ? `<div class="button-row">${refreshAccount()}${action("Enable approval alerts", "notifications", "primary")}${action("Install app", "install")}</div>` : refreshAccount();
   return `<section class="page-panel"><div class="approval-state ${html(status)}"><span class="metric-symbol">${icon(status === "approved" ? "user" : "notice")}</span><span class="status-label ${html(status)}">${html(accountStatuses[status])}</span></div><h2>${html(accountStatuses[status])}${status === "pending" ? " approval" : status === "approved" ? " · User account" : " account"}</h2><p>${html(description[status])}</p>${controls}</section>`;
 }
@@ -215,7 +215,7 @@ export function accountPage(state, isJoin = false) {
     ? title("Join YAPAC", "Get involved in dance, music, theater, and cultural presentations at SLSU Lucena.")
     : title("Your account", state.session ? html(state.session.user.email) : "Manage your YAPAC access.");
   const accountControls = !isJoin ? panel("Account settings", "Manage your password and notification preferences.",
-    `<div class="button-row">${action("Change password", "update-password")}${action("Notifications", "notifications")}${action("Sign out", "signout")}</div>`) : "";
+    `<div class="button-row">${action("Change password", "update-password")}${action("Notifications", "notification-center")}${action("Sign out", "signout")}</div>`) : "";
   return heading + `<div class="account-grid">${requestStatus(state)}${accountControls}</div>`;
 }
 
@@ -226,7 +226,7 @@ export function chatPage(state, room) {
     return heading + panel("Approval required", text, linkTo("account", "Check account status"));
   }
   const tabs = Object.entries(rooms).map(([key, label]) =>
-    `<a href="#chat/${key}" class="tab"${room === key ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+    `<a href="#chat/${key}" class="tab" data-notification-key="chat-${key}"${room === key ? ' aria-current="page"' : ""}>${label}</a>`).join("");
   return heading + `<section class="chat-shell" aria-label="Member chat">
     <div class="chat-toolbar"><nav class="tab-list" aria-label="Chat rooms">${tabs}</nav>
       <span id="chat-connection" class="connection-status" role="status">Connecting…</span></div>
@@ -329,7 +329,7 @@ export function officerPage(state, sectionName, attendanceView = {}) {
   if (!state.officer) return heading + panel("Admin access required", "An admin account can open the Admin Desk.", linkTo("account", "Back to your account"));
 
   const tabs = Object.entries(adminTabs).map(([key, label]) =>
-    `<a href="#officer/${key}" class="tab"${key === sectionName ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+    `<a href="#officer/${key}" class="tab" data-notification-key="${key === "announcements" ? "admin-notices" : key === "attendance" ? "admin-attendance" : key}"${key === sectionName ? ' aria-current="page"' : ""}>${label}</a>`).join("");
   const add = {
     applications: action(icon("upload") + " Upload accounts CSV", "upload-accounts", "primary"),
     roles: "",
@@ -675,4 +675,59 @@ export function attendanceEntryForm(person, activities) {
 export function credentialsResult(results) {
   return `<p class="form-note">Share temporary passwords privately, only after verifying identity. Ask each member to change their password after signing in. Closing this dialog removes the displayed passwords.</p>
   <div class="credential-results">${results.map((item) => `<article class="credential-card"><strong>${html(item.email)}</strong><p class="meta">${html(item.message)}</p>${item.password ? `<label class="field">Temporary password<input readonly value="${html(item.password)}" autocomplete="off" spellcheck="false"></label>` : ""}</article>`).join("")}</div>`;
+}
+
+export function organizationPage(state) {
+  const org = state.organization;
+  const heading = title("Organization Chart", "Youth Alliance for Performing Arts and Culture · A.Y. 2026–2027", action("Refresh", "refresh-organization"));
+  if (org?.error) return heading + panel("Unable to load officer accounts", "Check your connection or ask the administrator to apply the organization-chart database update.", action("Retry", "refresh-organization"));
+  if (!org?.loaded) return heading + '<p class="meta" role="status">Loading current officer accounts…</p>';
+  const records = org.records ?? [];
+  const standard = new Set(officerPositions.map(position => position.toLocaleLowerCase()));
+  const positions = new Map(officerPositions.map(position => [position.toLocaleLowerCase(), []]));
+  const extras = new Map();
+  for (const record of records) {
+    const position = String(record.position || "").trim();
+    const key = position.toLocaleLowerCase();
+    if (standard.has(key)) positions.get(key).push(record);
+    else if (position) {
+      if (!extras.has(position)) extras.set(position, []);
+      extras.get(position).push(record);
+    }
+  }
+  const filled = [...positions.values()].filter(list => list.length).length;
+  const card = (position, people, featured = false) => `<article class="org-position${featured ? " org-president" : ""}${people.length ? "" : " org-vacant"}">
+    <p class="org-position-title">${html(position)}</p>
+    ${people.length ? people.map(person => `<div class="org-person"><span class="org-avatar" aria-hidden="true">${icon("user")}</span><h3>${html(person.full_name)}</h3><span class="org-state"><i></i> Active officer</span></div>`).join("") : `<div class="org-person"><span class="org-avatar" aria-hidden="true">${icon("user")}</span><h3>Not existing</h3><span class="org-state vacant"><i></i> No approved officer account</span></div>`}
+  </article>`;
+  const tiers = [
+    ["Executive leadership", ["President"]],
+    ["Vice President", ["Vice President"]],
+    ["Executive officers", ["Secretary", "Assistant Secretary", "Treasurer", "Auditor"]],
+    ["Committee officers", ["Legal Matters", "Project Manager", "Public Information Officer", "Layout Artist"]],
+    ["Year representatives", ["1st Year Representative", "2nd Year Representative", "3rd Year Representative", "4th Year Representative"]],
+  ];
+  return heading + `<section class="org-shell" aria-label="YAPAC organization chart">
+    <div class="org-header-art"><img src="./assets/organization-header.webp" alt="Southern Luzon State University Lucena Campus · Youth Alliance for Performing Arts and Culture · A.Y. 2026–2027"></div>
+    <div class="org-intro"><div><p class="org-kicker">THE PEOPLE BEHIND THE ARTS</p><h2>YAPAC Officers</h2><p>Official account-based organization chart</p></div>
+      <div class="org-summary"><span><strong>${records.length}</strong> Active accounts</span><span><strong>${filled}/${officerPositions.length}</strong> Positions filled</span></div>
+    </div>
+    <div class="org-chart">${tiers.map(([label, names], i) => `<section class="org-tier ${names.length === 1 ? "org-single" : ""}"><h3 class="org-tier-label">${html(label)}</h3><div class="org-tier-grid">${names.map(position => card(position, positions.get(position.toLocaleLowerCase()), i === 0)).join("")}</div></section>`).join("")}
+      ${extras.size ? `<section class="org-tier"><h3 class="org-tier-label">Other assigned positions</h3><div class="org-tier-grid">${[...extras].map(([position, people])=>card(position, people)).join("")}</div></section>` : ""}
+    </div>
+    <p class="org-footnote">${icon("accounts")} Automatically updated from approved member accounts. Positions are assigned by the administrator.${state.officer ? ' <a href="#officer/applications">Manage officer assignments →</a>' : ""}</p>
+  </section>`;
+}
+
+export function notificationCenter(snapshot, hasError = false) {
+  const total = Object.values(snapshot?.counts ?? {}).reduce((sum,n)=>sum+Number(n),0);
+  const items = snapshot?.items ?? [];
+  return `<div class="inbox-summary"><div><span class="section-tag">YOUR UPDATES</span><h3>${total} unread notification${total === 1 ? "" : "s"}</h3></div>
+    <div class="button-row">${action("Phone settings", "notifications")}${total ? action("Mark all as read", "read-all-notifications", "primary") : ""}</div></div>
+    ${hasError ? `<p class="form-feedback">The notification center could not load. Ask your admin to apply the latest database update, or retry.</p>${action("Retry", "refresh-notifications")}` : ""}
+    <div class="inbox-list">${items.length ? items.map(item => `<a class="inbox-item${item.read_at ? "" : " unread"}" data-notification-id="${html(item.id)}" href="#${html(safeNotificationRoute(item.route))}">
+      <span class="inbox-icon">${icon(notificationIcons[item.module] || "bell")}</span><div class="inbox-copy">
+      <span class="inbox-module">${html(notificationModules[item.module] || "YAPAC")}</span><strong>${html(item.title)}</strong><p>${html(item.body)}</p><time>${html(dateTime(item.created_at))}</time></div>${item.read_at ? "" : '<span class="unread-dot" aria-label="Unread"></span>'}
+    </a>`).join("") : '<p class="empty">No notifications yet. New updates will appear here even if phone alerts are turned off.</p>'}</div>
+    <p class="meta">Recent 60 updates · Open an update to mark it read.</p>`;
 }

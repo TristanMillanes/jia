@@ -176,3 +176,28 @@ export function parseAttendanceCsv(text) {
     return { email, status, remarks };
   });
 }
+
+export const notificationModules = Object.freeze({
+  announcements: "Announcements", meetings: "Meeting notices", minutes: "Minutes of meeting",
+  events: "Events", attendance: "My attendance", "chat-general": "General chat",
+  "chat-rehearsals": "Rehearsals chat", account: "Account", approvals: "Account approval",
+  applications: "Account management", roles: "Roles & access", "admin-attendance": "Member attendance",
+  organization: "Organization chart",
+});
+export const notificationIcons = Object.freeze({
+  announcements: "bell", meetings: "notice", minutes: "notice", events: "calendar", attendance: "attendance",
+  "chat-general": "chat", "chat-rehearsals": "chat", account: "user", approvals: "user",
+  applications: "accounts", roles: "user", "admin-attendance": "attendance", organization: "accounts",
+});
+export function notificationCount(counts, key) {
+  const groups = {
+    chat: ["chat-general", "chat-rehearsals"], "admin-approvals": ["approvals"],
+    "admin-applications": ["applications"], "admin-roles": ["roles"],
+    officer: ["approvals", "applications", "roles", "admin-attendance"],
+    "admin-notices": ["announcements","meetings","minutes"],
+  };
+  return (groups[key] || [key]).reduce((sum, item)=>sum + (Number(counts?.[item]) || 0), 0);
+}
+export function safeNotificationRoute(route) {
+  return /^(?:chat\/(?:general|rehearsals)|officer\/(?:approvals|applications|roles|attendance)|account|attendance|organization|announcements(?:\/(?:meeting|minutes))?|events|(?:notice|event)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(route ?? "") ? route : "home";
+}

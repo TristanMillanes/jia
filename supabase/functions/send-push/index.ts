@@ -14,8 +14,9 @@ interface Delivery {
   claim_id: string;
   announcement_id: string | null;
   dispatch_id?: string;
-  notification_type?: "announcement" | "attendance" | "event" | "account";
+  notification_type?: "announcement" | "attendance" | "event" | "account" | "inbox";
   event_id?: string | null;
+  notification_route?: string | null;
   title: string;
   endpoint: string;
   p256dh: string;
@@ -64,7 +65,7 @@ async function deliver(job: Delivery, vapidDetails: VapidDetails): Promise<Outco
   const dispatchId = job.dispatch_id ?? job.announcement_id;
   if (!dispatchId) return "failed";
   const type = job.notification_type ?? "announcement";
-  const bodies = { attendance: "Open My Attendance to see your record.", account: "Your administrator approved your account. Open YAPAC to access the portal.", event: "Open YAPAC to see the latest event details.", announcement: "Open YAPAC to read the campus update." };
+  const bodies = { attendance: "Open My Attendance to see your record.", account: "Your administrator approved your account. Open YAPAC to access the portal.", event: "Open YAPAC to see the latest event details.", announcement: "Open YAPAC to read the campus update.", inbox: "Open YAPAC to see your new notification." };
 
   try {
     await webpush.sendNotification({
@@ -75,6 +76,7 @@ async function deliver(job: Delivery, vapidDetails: VapidDetails): Promise<Outco
       body: bodies[type] ?? bodies.announcement,
       type,
       eventId: job.event_id,
+      route: job.notification_route,
       announcementId: job.announcement_id,
       dispatchId,
     }), {
