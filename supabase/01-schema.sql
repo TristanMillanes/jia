@@ -181,9 +181,13 @@ alter table yapac_private.push_deliveries drop constraint if exists push_deliver
 alter table yapac_private.push_deliveries add column if not exists attendance_id uuid
   references public.yapac_attendance_records(id) on delete cascade;
 alter table yapac_private.push_deliveries add column if not exists dispatch_id uuid not null default gen_random_uuid();
+alter table yapac_private.push_deliveries add column if not exists event_id uuid
+  references public.yapac_events(id) on delete cascade;
+alter table yapac_private.push_deliveries add column if not exists application_user_id uuid
+  references public.yapac_applications(user_id) on delete cascade;
 alter table yapac_private.push_deliveries drop constraint if exists yapac_push_single_target;
 alter table yapac_private.push_deliveries add constraint yapac_push_single_target
-  check (num_nonnulls(announcement_id, attendance_id) = 1);
+  check (num_nonnulls(announcement_id, attendance_id, event_id, application_user_id) = 1);
 create unique index if not exists yapac_push_dispatch_endpoint
   on yapac_private.push_deliveries (dispatch_id, endpoint);
 create index if not exists yapac_push_delivery_announcement on yapac_private.push_deliveries (announcement_id);
@@ -216,13 +220,14 @@ revoke insert (title, kind, body, notice_no, meeting_at, venue, is_published, at
 grant insert (title, category, description, venue, starts_at, ends_at, is_published),
   update (title, category, description, venue, starts_at, ends_at, is_published)
   on public.yapac_events to authenticated;
-grant insert (full_name, program, discipline, message, member_code, committee, requested_role, requested_position),
+revoke insert (requested_role, requested_position) on public.yapac_applications from public, anon, authenticated;
+grant insert (full_name, program, discipline, message, member_code, committee),
   update (status, member_role, member_position) on public.yapac_applications to authenticated;
 grant insert (room, body) on public.yapac_chat_messages to authenticated;
 grant insert (endpoint, p256dh, auth_secret), update (endpoint, p256dh, auth_secret), delete
   on public.yapac_push_subscriptions to authenticated;
 grant select, delete on public.yapac_push_subscriptions to service_role;
-grant select on public.yapac_announcements, public.yapac_officers to service_role;
+grant select on public.yapac_announcements, public.yapac_officers, public.yapac_events, public.yapac_applications, public.yapac_notice_recipients to service_role;
 grant select, update, delete on yapac_private.push_deliveries to service_role;
 
 drop policy if exists yapac_officer_self on public.yapac_officers;
@@ -347,14 +352,14 @@ drop policy if exists yapac_add_subscription on public.yapac_push_subscriptions;
 create policy yapac_add_subscription on public.yapac_push_subscriptions for insert to authenticated
   with check (user_id = (select auth.uid()) and (
     (select exists(select 1 from public.yapac_officers where user_id = auth.uid())) or
-    (select exists(select 1 from public.yapac_applications where user_id = auth.uid() and status = 'approved'))
+    (select exists(select 1 from public.yapac_applications where user_id = auth.uid() and status in ('pending', 'approved')))
   ));
 drop policy if exists yapac_update_subscription on public.yapac_push_subscriptions;
 create policy yapac_update_subscription on public.yapac_push_subscriptions for update to authenticated
   using (user_id = (select auth.uid()))
   with check (user_id = (select auth.uid()) and (
     (select exists(select 1 from public.yapac_officers where user_id = auth.uid())) or
-    (select exists(select 1 from public.yapac_applications where user_id = auth.uid() and status = 'approved'))
+    (select exists(select 1 from public.yapac_applications where user_id = auth.uid() and status in ('pending', 'approved')))
   ));
 
 -- Only Auth's user creation event consumes these user-supplied profile fields.
@@ -368,20 +373,16 @@ declare
   discipline text := nullif(profile ->> 'discipline', '');
   member_code text := nullif(btrim(profile ->> 'member_code'), '');
   committee text := coalesce(btrim(profile ->> 'committee'), '');
-  requested_role text := coalesce(profile ->> 'requested_role', 'member');
-  requested_position text := case when requested_role = 'org_officer'
-    then nullif(btrim(profile ->> 'requested_position'), '') end;
 begin
   if new.email is not null and profile ->> 'yapac_signup' = 'true'
     and char_length(full_name) between 1 and 100 and char_length(program) <= 100
-    and char_length(committee) <= 80 and requested_role in ('member', 'org_officer')
-    and (requested_role = 'member' or char_length(requested_position) between 1 and 80)
+    and char_length(committee) <= 80
     and (discipline is null or discipline in ('dance', 'music', 'theater', 'culture'))
     and (member_code is null or char_length(member_code) between 1 and 40)
     and (member_code is not null or (program <> '' and discipline is not null)) then
     insert into public.yapac_applications (
-      user_id, email, full_name, program, discipline, member_code, committee, requested_role, requested_position
-    ) values (new.id, new.email, full_name, program, discipline, member_code, committee, requested_role, requested_position);
+      user_id, email, full_name, program, discipline, member_code, committee
+    ) values (new.id, new.email, full_name, program, discipline, member_code, committee);
   end if;
   return new;
 end;
@@ -398,7 +399,7 @@ declare
 begin
   if not exists (select 1 from public.yapac_officers where user_id = affected_user)
     and not exists (
-      select 1 from public.yapac_applications where user_id = affected_user and status = 'approved'
+      select 1 from public.yapac_applications where user_id = affected_user and status in ('pending', 'approved')
     ) then
     delete from public.yapac_push_subscriptions where user_id = affected_user;
   end if;
@@ -461,6 +462,56 @@ drop trigger if exists yapac_announcement_stamp on public.yapac_announcements;
 create trigger yapac_announcement_stamp before insert or update on public.yapac_announcements
   for each row execute function yapac_private.stamp_announcement();
 
+create or replace function yapac_private.member_push_access(target_user uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists(select 1 from public.yapac_officers where user_id = target_user)
+    or exists(select 1 from public.yapac_applications where user_id = target_user and status = 'approved');
+$$;
+revoke all on function yapac_private.member_push_access(uuid) from public, anon, authenticated;
+grant execute on function yapac_private.member_push_access(uuid) to service_role;
+
+create or replace function yapac_private.enqueue_event()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare dispatch uuid := gen_random_uuid();
+begin
+  if not new.is_published then
+    delete from yapac_private.push_deliveries where event_id = new.id;
+    return new;
+  end if;
+  if tg_op = 'UPDATE' then
+    if old.is_published and row(old.title, old.description, old.category, old.venue, old.starts_at, old.ends_at, old.activity_status)
+      is not distinct from row(new.title, new.description, new.category, new.venue, new.starts_at, new.ends_at, new.activity_status) then
+      return new;
+    end if;
+  end if;
+  insert into yapac_private.push_deliveries (event_id, endpoint, dispatch_id)
+  select new.id, subscription.endpoint, dispatch from public.yapac_push_subscriptions as subscription
+  where yapac_private.member_push_access(subscription.user_id);
+  return new;
+end;
+$$;
+revoke all on function yapac_private.enqueue_event() from public, anon, authenticated;
+drop trigger if exists yapac_event_push on public.yapac_events;
+create trigger yapac_event_push after insert or update on public.yapac_events
+  for each row execute function yapac_private.enqueue_event();
+
+create or replace function yapac_private.enqueue_approval()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare dispatch uuid := gen_random_uuid();
+begin
+  if new.status = 'approved' and old.status is distinct from new.status then
+    insert into yapac_private.push_deliveries (application_user_id, endpoint, dispatch_id)
+    select new.user_id, subscription.endpoint, dispatch from public.yapac_push_subscriptions as subscription
+    where subscription.user_id = new.user_id;
+  end if;
+  return new;
+end;
+$$;
+revoke all on function yapac_private.enqueue_approval() from public, anon, authenticated;
+drop trigger if exists yapac_application_approval_push on public.yapac_applications;
+create trigger yapac_application_approval_push after update of status on public.yapac_applications
+  for each row execute function yapac_private.enqueue_approval();
+
 create or replace function yapac_private.enqueue_announcement()
 returns trigger language plpgsql security definer set search_path = '' as $$
 declare
@@ -472,25 +523,24 @@ begin
     end if;
     return new;
   end if;
-  if tg_op = 'UPDATE' and old.published_at is not null then
-    if new.kind not in ('meeting', 'minutes') or (old.is_published and (
-      new.attachment_path is null or new.attachment_path is not distinct from old.attachment_path
-    )) then
+  if tg_op = 'UPDATE' then
+    if old.is_published and row(old.title, old.kind, old.body, old.notice_no, old.meeting_at, old.venue, old.attachment_path, old.activity_status)
+      is not distinct from row(new.title, new.kind, new.body, new.notice_no, new.meeting_at, new.venue, new.attachment_path, new.activity_status) then
       return new;
     end if;
   end if;
   insert into yapac_private.push_deliveries (announcement_id, endpoint, dispatch_id)
   select new.id, subscription.endpoint, publish_id from public.yapac_push_subscriptions as subscription
-  where new.audience = 'all' or exists (
+  where yapac_private.member_push_access(subscription.user_id) and (new.audience = 'all' or exists (
     select 1 from public.yapac_notice_recipients as recipient
     where recipient.notice_id = new.id and recipient.user_id = subscription.user_id
-  );
+  ));
   return new;
 end;
 $$;
 revoke all on function yapac_private.enqueue_announcement() from public, anon, authenticated;
 drop trigger if exists yapac_announcement_push on public.yapac_announcements;
-create trigger yapac_announcement_push after insert or update of is_published, attachment_path on public.yapac_announcements
+create trigger yapac_announcement_push after insert or update on public.yapac_announcements
   for each row execute function yapac_private.enqueue_announcement();
 
 -- Shared by the officer-only notice picker and attendance directory.
@@ -517,6 +567,125 @@ end;
 $$;
 revoke all on function public.yapac_active_people() from public, anon, authenticated;
 grant execute on function public.yapac_active_people() to authenticated;
+
+-- Keep system access roles separate from organizational member classifications.
+-- Only approved members and existing admins appear in the role-management directory.
+create or replace function public.yapac_account_directory()
+returns table (
+  user_id uuid,
+  full_name text,
+  email text,
+  account_role text,
+  account_status text,
+  member_role text,
+  member_position text,
+  can_change_role boolean
+)
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.yapac_officers where user_id = auth.uid()) then
+    raise exception 'Admin access is required.' using errcode = '42501';
+  end if;
+
+  return query
+  select account.id,
+    coalesce(officer.display_name, application.full_name, account.email)::text,
+    account.email::text,
+    case when officer.user_id is not null then 'admin' else 'user' end,
+    coalesce(application.status, case when officer.user_id is not null then 'admin_only' else 'unavailable' end),
+    coalesce(application.member_role, 'member'),
+    application.member_position,
+    coalesce(application.status = 'approved', false)
+  from auth.users as account
+  left join public.yapac_officers as officer on officer.user_id = account.id
+  left join public.yapac_applications as application on application.user_id = account.id
+  where account.email_confirmed_at is not null
+    and account.email is not null
+    and (officer.user_id is not null or application.user_id is not null)
+  order by case when officer.user_id is not null then 0 else 1 end,
+    coalesce(officer.display_name, application.full_name, account.email), account.id;
+end;
+$$;
+revoke all on function public.yapac_account_directory() from public, anon, authenticated;
+grant execute on function public.yapac_account_directory() to authenticated;
+
+-- Change system-level access without changing the member's organizational role.
+-- A user can only be promoted after approval; an admin without an approved member
+-- profile cannot be demoted through this screen, preventing accidental lockout.
+create or replace function public.yapac_set_account_role(target_user uuid, next_role text)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  member_status text;
+  member_name text;
+  account_email text;
+  already_admin boolean;
+  admin_count integer;
+begin
+  if auth.uid() is null then
+    raise exception 'Admin access is required.' using errcode = '42501';
+  end if;
+
+  -- Serialize role changes so two simultaneous demotions cannot remove every admin.
+  perform pg_advisory_xact_lock(hashtextextended('yapac-account-role-management', 0));
+
+  if not exists (select 1 from public.yapac_officers where user_id = auth.uid()) then
+    raise exception 'Admin access is required.' using errcode = '42501';
+  end if;
+
+  if target_user is null or next_role is null or next_role not in ('admin', 'user') then
+    raise exception 'Choose a valid account role.' using errcode = '22023';
+  end if;
+
+  if target_user = auth.uid() then
+    raise exception 'You cannot change your own account role.' using errcode = '42501';
+  end if;
+
+  select account.email::text, application.status, application.full_name
+    into account_email, member_status, member_name
+  from auth.users as account
+  left join public.yapac_applications as application on application.user_id = account.id
+  where account.id = target_user and account.email_confirmed_at is not null
+    and account.email is not null;
+
+  if not found then
+    raise exception 'The selected confirmed account could not be found.' using errcode = '22023';
+  end if;
+
+  select exists(select 1 from public.yapac_officers where user_id = target_user)
+    into already_admin;
+
+  if next_role = 'admin' then
+    if already_admin then
+      return jsonb_build_object('user_id', target_user, 'account_role', 'admin');
+    end if;
+    if member_status is distinct from 'approved' then
+      raise exception 'Only an approved YAPAC user can be promoted to Admin.' using errcode = '22023';
+    end if;
+    insert into public.yapac_officers (user_id, display_name)
+    values (target_user, coalesce(nullif(btrim(member_name), ''), account_email))
+    on conflict (user_id) do nothing;
+  else
+    if not already_admin then
+      return jsonb_build_object('user_id', target_user, 'account_role', 'user');
+    end if;
+    if member_status is distinct from 'approved' then
+      raise exception 'This admin has no approved member profile and cannot be changed to User.' using errcode = '22023';
+    end if;
+
+    select count(*) into admin_count from public.yapac_officers;
+    if admin_count <= 1 then
+      raise exception 'The last Admin account cannot be changed to User.' using errcode = '23514';
+    end if;
+
+    delete from public.yapac_officers where user_id = target_user;
+  end if;
+
+  return jsonb_build_object('user_id', target_user, 'account_role', next_role);
+end;
+$$;
+revoke all on function public.yapac_set_account_role(uuid, text) from public, anon, authenticated;
+grant execute on function public.yapac_set_account_role(uuid, text) to authenticated;
 
 -- Update the notice, recipient list, and queued notifications in one transaction.
 create or replace function public.yapac_save_notice(
@@ -599,11 +768,11 @@ begin
   -- The publication trigger handles new publications and attachment replacements.
   -- For an audience-only edit, notify the people who were just added.
   if was_published and saved.is_published and old_notice.audience = 'selected'
-    and not (saved.kind in ('meeting', 'minutes') and saved.attachment_path is not null
-      and saved.attachment_path is distinct from old_notice.attachment_path) then
+    and row(old_notice.title, old_notice.kind, old_notice.body, old_notice.notice_no, old_notice.meeting_at, old_notice.venue, old_notice.attachment_path, old_notice.activity_status)
+      is not distinct from row(saved.title, saved.kind, saved.body, saved.notice_no, saved.meeting_at, saved.venue, saved.attachment_path, saved.activity_status) then
     insert into yapac_private.push_deliveries (announcement_id, endpoint, dispatch_id)
     select saved.id, subscription.endpoint, extra_dispatch from public.yapac_push_subscriptions as subscription
-    where not (subscription.user_id = any(previous_ids))
+    where yapac_private.member_push_access(subscription.user_id) and not (subscription.user_id = any(previous_ids))
       and (audience_choice = 'all' or subscription.user_id = any(selected_ids));
   end if;
   return saved;
@@ -920,7 +1089,7 @@ drop function if exists public.yapac_claim_push_jobs();
 create function public.yapac_claim_push_jobs()
 returns table (
   delivery_id bigint, claim_id uuid, announcement_id uuid, title text,
-  endpoint text, p256dh text, auth_secret text, dispatch_id uuid, notification_type text
+  endpoint text, p256dh text, auth_secret text, dispatch_id uuid, notification_type text, event_id uuid
 )
 language plpgsql set search_path = '' as $$
 begin
@@ -933,7 +1102,15 @@ begin
     select job.id
     from yapac_private.push_deliveries as job
     left join public.yapac_announcements as announcement on announcement.id = job.announcement_id
-    where (announcement.is_published or job.attendance_id is not null)
+    left join public.yapac_events as event_record on event_record.id = job.event_id
+    left join public.yapac_applications as application on application.user_id = job.application_user_id
+    join public.yapac_push_subscriptions as subscriber on subscriber.endpoint = job.endpoint
+    where yapac_private.member_push_access(subscriber.user_id)
+      and ((announcement.is_published and (announcement.audience = 'all' or exists (
+        select 1 from public.yapac_notice_recipients as recipient
+        where recipient.notice_id = announcement.id and recipient.user_id = subscriber.user_id
+      ))) or event_record.is_published or job.attendance_id is not null
+      or (application.status = 'approved' and application.user_id = subscriber.user_id))
       and job.available_at <= now() and job.attempts < 5
     order by job.available_at, job.id
     limit 40
@@ -947,11 +1124,17 @@ begin
     returning job.*
   )
   select job.id, job.lease_id, announcement.id,
-    case when job.attendance_id is not null then 'Attendance posted' else announcement.title end,
+    case when job.attendance_id is not null then 'Attendance posted'
+      when job.application_user_id is not null then 'Account approved'
+      when job.event_id is not null then event_record.title else announcement.title end,
     subscription.endpoint, subscription.p256dh, subscription.auth_secret, job.dispatch_id,
-    case when job.attendance_id is not null then 'attendance' else 'announcement' end
+    case when job.attendance_id is not null then 'attendance'
+      when job.application_user_id is not null then 'account'
+      when job.event_id is not null then 'event' else 'announcement' end,
+    job.event_id
   from claimed as job
   left join public.yapac_announcements as announcement on announcement.id = job.announcement_id
+  left join public.yapac_events as event_record on event_record.id = job.event_id
   join public.yapac_push_subscriptions as subscription on subscription.endpoint = job.endpoint;
 end;
 $$;

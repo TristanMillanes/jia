@@ -65,15 +65,30 @@ export function home(state) {
     && (event.activity_status === "ongoing" || new Date(event.ends_at ?? event.starts_at) >= Date.now()));
   const eventList = upcoming.slice(0, 2).map(eventRow).join("") || empty("There are no upcoming events.");
   const notices = state.content.announcements.slice(0, 3).map(announcementRow).join("") || empty("There are no published announcements.");
+  const name = state.officer?.display_name || state.application?.full_name || "YAPAC member";
+  const firstName = name.trim().split(/\s+/)[0];
+  const meetings = state.content.announcements.filter((item) => item.kind === "meeting" && attendanceIsOpen(item.activity_status));
+  const metrics = [
+    ["calendar", "Upcoming events", upcoming.length, "events"],
+    ["notice", "Meeting notices", meetings.length, "announcements/meeting"],
+    ["bell", "Published updates", state.content.announcements.length, "announcements"],
+  ];
   return `<section class="dashboard-intro">
-    <h1>YAPAC Dashboard</h1>
-    <div class="button-row">${linkTo("attendance", "My Attendance", "gold")}
-      ${state.officer ? linkTo("officer", "Open Admin Desk", "ghost") : linkTo("announcements/meeting", "Meeting notices", "ghost")}</div>
+    <div class="hero-content"><p class="hero-kicker"><span></span> YAPAC MEMBER WORKSPACE</p>
+      <h1>Hello, ${html(firstName)}!</h1>
+      <p>Your stage, your community. Stay on top of campus activities and connect with YAPAC.</p>
+      <div class="button-row">${linkTo("attendance", icon("attendance") + " My attendance", "gold")}
+        ${state.officer ? linkTo("officer", "Admin desk", "ghost") : linkTo("announcements/meeting", "Meeting notices", "ghost")}</div>
+    </div>
+    <div class="hero-art" aria-hidden="true"><span class="hero-orbit orbit-one"></span><span class="hero-orbit orbit-two"></span><img src="./assets/yapac-seal.png" alt=""></div>
   </section>
+  <div class="dashboard-metrics">${metrics.map(([symbol, label, count, link]) => `<a href="#${link}" class="metric-card"><span class="metric-symbol">${icon(symbol)}</span><div><p>${label}</p><strong>${count}</strong></div><span class="metric-arrow" aria-hidden="true">↗</span></a>`).join("")}</div>
+  <div class="dashboard-quick"><div><span class="quick-icon">${icon("bell")}</span><div><strong>Never miss an update</strong><p>Enable phone alerts for meetings, events and attendance.</p></div></div>${action("Notification settings", "notifications", "outline")}</div>
   <div class="section-grid">
-    ${section("Upcoming events", "#events", eventList, "All events")}
-    ${section("Announcements", "#announcements", notices, "All announcements")}
+    ${section("Upcoming events", "#events", eventList, "View all →")}
+    ${section("Announcements", "#announcements", notices, "View all →")}
   </div>
+  <section class="dashboard-disciplines"><div class="section-head"><h2>Explore performing arts</h2></div><div class="discipline-grid">${Object.entries(disciplines).map(([key,label])=>`<a class="discipline-card" href="#events/${key}">${icon(key)}<span>${html(label)}</span></a>`).join("")}</div></section>
   `;
 }
 
@@ -90,7 +105,7 @@ export function catalog(sectionName, filter, content, search = "") {
   const buttons = Object.entries({ all: "All", ...labels }).map(([key, label]) =>
     `<button type="button" class="filter" data-filter="${key}" aria-pressed="${key === filter}">${label}</button>`).join("");
   return `${isEvents ? title("Events", "Browse performances, workshops, and campus activities.") :
-    filter === "meeting" ? title("Meeting Notices", "Your invitations and meeting notices.") :
+    filter === "meeting" ? title("Meeting Notices", "Your assigned meeting notices and campus meetings.") :
     filter === "minutes" ? title("Minutes of Meeting") : title("Announcements")}
     <div class="filter-bar">
       <div class="filters" role="group" aria-label="Filter by ${group}">${buttons}</div>
@@ -175,24 +190,24 @@ function requestStatus(state) {
     linkTo("officer", "Open Admin Desk"));
   const application = state.application;
   if (!application) return `<section class="form-card"><h2>Request a YAPAC account</h2>
-    <p>Your campus program and arts interest help the officers review your request.</p>
+    <p>Submit your member details. An administrator will verify your identity and assign your role.</p>
     <form data-form="application">
       ${profileFields()}
       <label class="field">Message <span class="form-note">Optional</span><textarea name="message" maxlength="500"></textarea></label>
-      <p class="form-note">YAPAC officers use your account details to review your request. Your name appears beside your messages once approved.</p>
+      <p class="form-note">Only administrators can approve accounts and assign roles. Your name appears beside your messages once approved.</p>
       ${feedback}<div>${submit("Submit request")}</div>
     </form></section>`;
   const status = application.status;
   const description = {
-    pending: "An officer must approve your request before you can enter the app. Use Refresh status to check again.",
-    approved: "You can view your attendance, join the member chat, and enable phone notifications.",
+    pending: "Your registration is complete. An administrator will verify your details and assign your role. This screen refreshes automatically.",
+    approved: "Account role: User. Member classification: " + roleLabel(application) + ". You can view your attendance, join the member chat, and enable phone notifications.",
     declined: "Your request was declined. Contact a YAPAC officer on campus if you need to discuss it.",
     suspended: "Your account is suspended. Contact a YAPAC officer about reactivating your access.",
   };
   const controls = status === "approved"
     ? `<div class="button-row">${linkTo("chat", "Open member chat")}${action("Notifications", "notifications")}</div>`
-    : refreshAccount();
-  return panel(accountStatuses[status] + (status === "pending" ? " approval" : status === "approved" ? " · " + html(roleLabel(application)) : " account"), description[status], controls);
+    : status === "pending" ? `<div class="button-row">${refreshAccount()}${action("Enable approval alerts", "notifications", "primary")}${action("Install app", "install")}</div>` : refreshAccount();
+  return `<section class="page-panel"><div class="approval-state ${html(status)}"><span class="metric-symbol">${icon(status === "approved" ? "user" : "notice")}</span><span class="status-label ${html(status)}">${html(accountStatuses[status])}</span></div><h2>${html(accountStatuses[status])}${status === "pending" ? " approval" : status === "approved" ? " · User account" : " account"}</h2><p>${html(description[status])}</p>${controls}</section>`;
 }
 
 export function accountPage(state, isJoin = false) {
@@ -207,7 +222,7 @@ export function accountPage(state, isJoin = false) {
 export function chatPage(state, room) {
   const heading = title("Member chat", "Talk with YAPAC members and officers about campus activities.");
   if (!state.officer && state.application?.status !== "approved") {
-    const text = state.application?.status === "pending" ? "An officer is reviewing your account." : "Chat is available to approved members.";
+    const text = state.application?.status === "pending" ? "An administrator is reviewing your account." : "Chat is available to approved members.";
     return heading + panel("Approval required", text, linkTo("account", "Check account status"));
   }
   const tabs = Object.entries(rooms).map(([key, label]) =>
@@ -243,7 +258,7 @@ function personBadge(name) {
 
 export function attendancePage(state) {
   const name = state.officer?.display_name ?? state.application?.full_name ?? "YAPAC Member";
-  const role = state.officer ? "Admin" : roleLabel(state.application);
+  const role = state.officer ? "Admin" : "User · " + roleLabel(state.application);
   const program = state.application?.committee || state.application?.program;
   const heading = title("My Attendance", "", action("Refresh", "refresh-attendance"));
   return heading + `<section class="attendance-profile">${personBadge(name)}
@@ -299,14 +314,15 @@ function attendanceHistory(entries, error) {
 
 const adminTabs = Object.freeze({
   announcements: "Announcements", events: "Events", approvals: "Account Approval",
-  applications: "Account Management", attendance: "Attendance",
+  applications: "Account Management", roles: "Roles & Access", attendance: "Attendance",
 });
 
 export function officerPage(state, sectionName, attendanceView = {}) {
-  const headingText = { approvals: "Account Approval", applications: "Account Management", attendance: "Member Attendance" }[sectionName] ?? "Admin Desk";
+  const headingText = { approvals: "Account Approval", applications: "Account Management", roles: "Roles & Access", attendance: "Member Attendance" }[sectionName] ?? "Admin Desk";
   const description = {
-    approvals: "Review sign-ups and invitations waiting for approval.",
-    applications: "Manage member access and send account invitations.",
+    approvals: "Verify each applicant, then choose their membership classification and approve or decline their access.",
+    applications: "Manage member access, assign classifications, and create accounts without sending emails.",
+    roles: "Assign system access separately from a member’s organizational role. Users access member features; Admins manage the portal.",
     attendance: "Choose a scheduled meeting or event, or open a member’s attendance history.",
   }[sectionName] ?? (state.officer ? "Signed in as " + html(state.officer.display_name) + "." : "Manage YAPAC records and access.");
   const heading = title(headingText, description);
@@ -316,18 +332,19 @@ export function officerPage(state, sectionName, attendanceView = {}) {
     `<a href="#officer/${key}" class="tab"${key === sectionName ? ' aria-current="page"' : ""}>${label}</a>`).join("");
   const add = {
     applications: action(icon("upload") + " Upload accounts CSV", "upload-accounts", "primary"),
+    roles: "",
     attendance: action(icon("upload") + " Upload attendance CSV", "upload-attendance", "primary"),
     events: action("New event", "new-record", "primary"),
     announcements: action("New announcement", "new-record") + action("New meeting notice", "new-meeting") + action("Upload minutes", "new-minutes", "primary"),
     approvals: "",
   }[sectionName];
-  const search = sectionName === "applications" ? `<label class="filter-search">${icon("search")}
+  const search = ["applications", "roles"].includes(sectionName) ? `<label class="filter-search">${icon("search")}
     <input type="search" id="account-search" value="${html(state.accountSearch)}" placeholder="Search accounts" aria-label="Search accounts">
   </label>` : sectionName === "attendance" && attendanceView.byPerson ? `<label class="filter-search">${icon("search")}
     <input type="search" id="attendance-search" value="${html(state.attendanceSearch)}" placeholder="Find a member" aria-label="Search member attendance">
   </label>` : "";
 
-  return heading + `<div class="admin-tools">
+  return heading + `${sectionName === "approvals" ? `<div class="admin-summary"><span class="metric-symbol">${icon("accounts")}</span><div><p class="meta">AWAITING REVIEW</p><strong id="approval-count">${state.officerData.approvals?.length ?? "—"}</strong></div><p>Verify a student’s identity before approving their account. Only administrators assign roles.</p></div>` : ""}<div class="admin-tools">
     <nav class="tab-list" aria-label="Admin sections">${tabs}</nav>
   </div><section class="section-panel">
     <div class="admin-tools">${search}<div class="button-row">${action("Refresh", "refresh-officer")}${add}</div></div>
@@ -343,6 +360,7 @@ export function officerResults(state, sectionName, attendanceView = {}) {
   if (state.officerError[sectionName]) return empty("The list could not be loaded. Use Refresh to try again.");
   const records = state.officerData[sectionName];
   if (!records) return '<p class="meta" role="status">Loading records…</p>';
+  if (sectionName === "roles") return accountRoleDirectory(state, records);
   if (sectionName === "attendance") {
     return attendanceView.byPerson ? attendanceDirectory(state, records)
       : activityAttendance(state.attendanceActivities, attendanceView.activity, attendanceView.roster);
@@ -359,22 +377,23 @@ export function officerResults(state, sectionName, attendanceView = {}) {
     if (!visible.length) return empty("No accounts match your search.");
     const choices = approvedView ? { pending: "Choose decision", approved: "Approve", declined: "Decline" } : accountStatuses;
     return `<div class="admin-list">${visible.map((record) => `
-      <article class="admin-row">
-        <div class="row-content"><h3>${html(record.full_name)}</h3>
+      <article class="admin-row account-review-card">
+        <div class="review-identity">${personBadge(record.full_name)}<div class="row-content"><h3>${html(record.full_name)}</h3>
           <p class="meta">${[record.email, record.member_code, record.committee || record.program].filter(Boolean).map(html).join(" · ")}</p>
-          <p class="meta">${approvedView ? "Requested: " + html(record.requested_position || memberRoles[record.requested_role] || "Member") : html(roleLabel(record))}</p>
+          <p class="meta">${approvedView ? "Awaiting admin assignment" : html(roleLabel(record))}</p>
           ${record.message ? `<p class="application-note">${html(record.message)}</p>` : ""}
-        </div>
+        </div></div>
         <span class="status-label ${html(record.status)}">${html(accountStatuses[record.status])}</span>
         <form class="application-controls" data-form="review" data-section="${sectionName}" data-id="${html(record.user_id)}">
           <div class="form-grid">
             <label class="field">Decision<select name="status" aria-label="Status for ${html(record.full_name)}">${options(choices, record.status)}</select></label>
             ${roleFields("member_role", "member_position", memberRoles,
-              approvedView ? record.requested_role : record.member_role,
-              approvedView ? record.requested_position : record.member_position, "Assigned role")}
+              approvedView ? "member" : record.member_role,
+              approvedView ? "" : record.member_position, "Assigned role")}
           </div>
-          ${submit("Save", "outline")}
+          ${submit("Save decision", "primary")}
         </form>
+        ${!approvedView ? `<button type="button" class="button button-outline" data-action="admin-reset-password" data-id="${html(record.user_id)}">Reset password</button>` : ""}
       </article>`).join("")}</div>`;
   }
   return `<div class="admin-list">${records.map((record) => `
@@ -488,6 +507,45 @@ function select(label, name, values, selected = "", includePlaceholder = false) 
   return `<label class="field">${label}<select name="${name}" required>${prefix}${options(values, selected)}</select></label>`;
 }
 
+function accountRoleDirectory(state, records) {
+  const query = state.accountSearch.toLowerCase().trim();
+  const visible = records.filter((record) =>
+    [record.full_name, record.email, record.account_role, record.account_status, record.member_role, record.member_position]
+      .some((value) => String(value ?? "").toLowerCase().includes(query)));
+  if (!visible.length) return empty(records.length ? "No accounts match your search." : "There are no approved user accounts yet.");
+  return `<div class="admin-list">${visible.map((record) => {
+    const isSelf = record.user_id === state.session?.user?.id;
+    const canChange = Boolean(record.can_change_role) && !isSelf;
+    const accountRole = record.account_role === "admin" ? "Admin" : "User";
+    const memberRole = record.member_position || memberRoles[record.member_role] || "Member";
+    const note = isSelf
+      ? "You cannot change your own admin access."
+      : !record.can_change_role
+        ? record.account_status === "admin_only"
+          ? "No member profile is attached; role changes are locked to protect admin access."
+          : `Account status: ${html(accountStatuses[record.account_status] || record.account_status)}. Approve this account before promoting it to Admin.`
+        : `${html(memberRole)} · ${html(accountStatuses[record.account_status] || "Approved")}`;
+    return `<article class="admin-row role-admin-row">
+      <div class="row-content">
+        <h3>${html(record.full_name)}</h3>
+        <p class="meta">${html(record.email)}</p>
+        <p class="meta">Member classification: ${html(memberRole)}</p>
+        <p class="form-note">${note}</p>
+      </div>
+      <span class="status-label ${record.account_role === "admin" ? "live" : "approved"}">${accountRole}</span>
+      <form class="application-controls role-controls" data-form="accountRole" data-id="${html(record.user_id)}">
+        <label class="field">Account role
+          <select name="account_role" aria-label="Account role for ${html(record.full_name)}" ${canChange ? "" : "disabled"}>
+            <option value="user"${record.account_role === "user" ? " selected" : ""}>User</option>
+            <option value="admin"${record.account_role === "admin" ? " selected" : ""}>Admin</option>
+          </select>
+        </label>
+        <button type="submit" class="button button-outline" ${canChange ? "" : "disabled"}>Save role</button>
+      </form>
+    </article>`;
+  }).join("")}</div>`;
+}
+
 function roleLabel(application) {
   return application?.member_position || memberRoles[application?.member_role] || "Member";
 }
@@ -509,25 +567,27 @@ function roleFields(roleName, positionName, choices, role = "member", position =
 function profileFields() {
   return `${field("Full name", "full_name", 'autocomplete="name" maxlength="100" required')}
     ${field("Student ID / Member code", "member_code", 'maxlength="40" required')}
-    ${field("Committee / section", "committee", 'maxlength="80"')}
-    ${roleFields("requested_role", "requested_position", { member: "Member", org_officer: "Organization Officer" })}`;
+    ${field("Committee / section", "committee", 'maxlength="80" placeholder="Optional"')}`;
 }
 
 export function submit(label, style = "primary") {
   return `<button type="submit" class="button button-${style}">${label}</button>`;
 }
 
+function passwordField(label, name, autocomplete, min) {
+  return `<label class="field">${label}<span class="password-field"><input name="${name}" type="password" minlength="${min}" maxlength="72" autocomplete="${autocomplete}" required><button type="button" data-action="toggle-password" aria-pressed="false">Show</button></span></label>`;
+}
 export function authForm(type, note) {
-  const email = field("Email address", "email", 'type="email" autocomplete="email" maxlength="254" required');
+  const email = field("Email / sign-in ID", "email", 'type="email" autocomplete="email" maxlength="254" required');
   const password = (newPassword) => field(newPassword ? "New password" : "Password", "password",
     `type="password" autocomplete="${newPassword ? "new-password" : "current-password"}" maxlength="128" ${newPassword ? 'minlength="8"' : ""} required`);
   if (type === "signup") return `<form data-form="signup" id="signup-form" method="post">
     ${profileFields()}${email}
-    ${field("Create password", "password", 'type="password" minlength="12" maxlength="72" autocomplete="new-password" required')}
-    ${field("Confirm password", "confirm", 'type="password" minlength="12" maxlength="72" autocomplete="new-password" required')}
-    <p class="form-note">Use at least 12 characters. An admin reviews your request and assigns your final role.</p>
+    ${passwordField("Create password", "password", "new-password", 12)}
+    ${passwordField("Confirm password", "confirm", "new-password", 12)}
+    <p class="form-note">Use at least 12 characters. No email verification is required. Your email is only your sign-in ID; the admin approves access and assigns your role.</p>
     ${feedback}${submit("Create account and request approval")}</form>`;
-  if (type === "reset") return `<form data-form="reset">${email}${feedback}<div>${submit("Send reset link")}</div></form>`;
+  if (type === "reset") return `<div class="info-callout"><strong>Ask your YAPAC administrator</strong><p>Bring your student ID or member code so an administrator can verify your identity and issue a temporary password. No reset email is sent.</p></div>`;
   if (type === "password") return `<form data-form="password">${note ? `<p>${html(note)}</p>` : ""}
     ${password(true)}<p class="form-note">Use at least 8 characters.</p>${feedback}<div>${submit("Save password")}</div></form>`;
 
@@ -575,12 +635,12 @@ export function recordEditor(sectionName, record = {}, people = [], recipients =
 
 export function uploadForm() {
   return `<form data-form="upload-accounts">
-    <p>Upload up to 20 accounts. Invitations go to the listed email addresses. Each invited account starts pending approval.</p>
+    <p>Upload up to 20 accounts. Each new account receives a temporary password shown only in the result. Share it privately after verifying identity. All accounts start pending admin approval. No email is sent.</p>
     <a href="./assets/accounts-template.csv" download>Download CSV template</a>
     <label class="field">Accounts CSV<input type="file" name="accounts_csv" accept=".csv,text/csv" required></label>
     <p class="form-note">For discipline, use dance, music, theater, or culture.</p>
     <div id="upload-preview"></div>${feedback}
-    <div><button type="submit" class="button button-primary" disabled>Send invitations</button></div>
+    <div><button type="submit" class="button button-primary" disabled>Create accounts</button></div>
   </form>`;
 }
 
@@ -609,4 +669,10 @@ export function attendanceEntryForm(person, activities) {
     ${field("Remarks", "remarks", 'maxlength="200"')}
     ${feedback}<div>${submit("Save and notify")}</div>
   </form>`;
+}
+
+// Credentials appear only in the authenticated admin's result dialog, never in browser storage.
+export function credentialsResult(results) {
+  return `<p class="form-note">Share temporary passwords privately, only after verifying identity. Ask each member to change their password after signing in. Closing this dialog removes the displayed passwords.</p>
+  <div class="credential-results">${results.map((item) => `<article class="credential-card"><strong>${html(item.email)}</strong><p class="meta">${html(item.message)}</p>${item.password ? `<label class="field">Temporary password<input readonly value="${html(item.password)}" autocomplete="off" spellcheck="false"></label>` : ""}</article>`).join("")}</div>`;
 }

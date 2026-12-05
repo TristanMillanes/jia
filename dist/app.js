@@ -1,7 +1,7 @@
 import {
   accountStatuses, activityKey, activityStatuses, asTimestamp, attendanceStatuses,
   disciplines, escapeHTML as html, eventCalendar, memberRoles, noticeKinds,
-  officerPositions, parseAccountsCsv, parseAttendanceCsv, rooms,
+  parseAccountsCsv, parseAttendanceCsv, rooms,
 } from "./content.js";
 import { config } from "./config.js";
 import * as api from "./backend.js";
@@ -25,7 +25,7 @@ const menu = document.getElementById("main-nav-links");
 const menuButton = document.querySelector(".menu-toggle");
 const contentViews = new Set(["home", "events", "announcements", "event", "notice"]);
 const allViews = new Set([...contentViews, "account", "join", "chat", "officer", "attendance"]);
-const adminSections = ["announcements", "events", "approvals", "applications", "attendance"];
+const adminSections = ["announcements", "events", "approvals", "applications", "roles", "attendance"];
 const blankContent = () => ({ events: [], announcements: [] });
 try {
   localStorage.removeItem("yapac-public:" + api.appUrl + ":" + config.supabaseUrl);
@@ -120,6 +120,7 @@ function renderPage(focus = false) {
   document.body.classList.toggle("auth-locked", !allowed);
   document.getElementById("app-header").hidden = !allowed;
   document.getElementById("app-footer").hidden = !allowed;
+  document.getElementById("mobile-bottom").hidden = !allowed;
   document.getElementById("signin-brand").hidden = allowed;
   gate.hidden = allowed;
   appView.hidden = !allowed;
@@ -128,6 +129,7 @@ function renderPage(focus = false) {
     appView.replaceChildren();
     const showSignup = !state.session && state.mode === "live" && signingUp;
     document.getElementById("gate-title").textContent = state.session ? "Your account" : showSignup ? "Create your account" : "Sign in to YAPAC";
+    document.getElementById("gate-subtitle").textContent = state.session ? "Track your access while the admin reviews your account." : showSignup ? "Register once. Your administrator handles approval and roles." : "Welcome back. Your campus community awaits.";
     accessTabs.hidden = Boolean(state.session) || state.mode !== "live";
     for (const tab of accessTabs.querySelectorAll("button")) {
       tab.setAttribute("aria-pressed", String((tab.dataset.action === "show-signup") === showSignup));
@@ -169,12 +171,14 @@ function renderPage(focus = false) {
   const noticeSection = { meeting: "meetings", minutes: "minutes" };
   let navSection = { event: "events", notice: noticeSection[currentRecord()?.kind] ?? "announcements", join: "account" }[route.name] ?? route.name;
   if (route.name === "announcements") navSection = noticeSection[route.param] ?? "announcements";
-  if (route.name === "officer" && ["approvals", "applications", "attendance"].includes(route.param)) navSection = "admin-" + route.param;
+  if (route.name === "officer" && ["approvals", "applications", "roles", "attendance"].includes(route.param)) navSection = "admin-" + route.param;
   document.querySelectorAll("[data-nav]").forEach((link) => {
     if (link.dataset.nav === navSection) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   document.getElementById("admin-nav").hidden = !state.officer;
+  const activeLink = menu.querySelector("[aria-current=page]");
+  document.getElementById("nav-page-name").textContent = activeLink?.textContent.trim() || "Your workspace";
 
   if (route.name === "chat" && state.chat?.room === chatRoom()) {
     renderChat(state.chat, previousScroll === undefined);
@@ -539,6 +543,8 @@ function renderOfficerResults(section) {
   if (route.name !== "officer" || adminTab() !== section) return;
   const results = document.getElementById("officer-results");
   if (results) results.innerHTML = view.officerResults(state, section, attendanceView());
+  const count = document.getElementById("approval-count");
+  if (count && section === "approvals") count.textContent = state.officerData.approvals?.length ?? "—";
 }
 
 async function refreshActivityRoster(force = false) {
@@ -682,8 +688,8 @@ async function notificationSettings() {
     show("<p>App notifications become available after the Supabase push setup is complete.</p>");
     return;
   }
-  if (!memberAccess()) {
-    show('<p>Sign in with an approved YAPAC account or an officer account to enable notifications.</p><div class="button-row"><a class="button button-primary" href="#account">Open account</a></div>');
+  if (!state.session || state.accessLoading || state.accessError || (!memberAccess() && state.application?.status !== "pending")) {
+    show('<p>Sign in with a pending or approved YAPAC account to enable notifications.</p>');
     return;
   }
   if (!api.supportsPush()) {
@@ -695,12 +701,12 @@ async function notificationSettings() {
     const { local, registered } = await api.localPushStatus();
     if (dialogKind !== "notifications") return;
     if (registered && Notification.permission === "granted") {
-      show('<p>Notifications are on for this device. Meeting notices and attendance updates can appear when YAPAC is closed.</p><div class="button-row">' + view.action("Turn off", "disable-push") + "</div>");
+      show('<p>Notifications are on for this device. Approval, meeting, event, announcement and attendance updates can appear when YAPAC is closed.</p><div class="button-row">' + view.action("Turn off", "disable-push") + "</div>");
       return;
     }
     const message = Notification.permission === "denied"
       ? "Notifications are blocked on this device. Allow them in your device or browser settings, then try again."
-      : "Get alerts for meeting notices, announcements, and your attendance updates.";
+      : "Get phone alerts for account approval, campus updates, events and attendance.";
     show("<p>" + message + '</p><div class="button-row">' + view.action("Enable on this device", "enable-push", "primary")
       + (local ? view.action("Clear device subscription", "disable-push") : "") + "</div>");
   } catch (error) {
@@ -892,6 +898,23 @@ const actions = {
     }
   },
   "reset-password": () => openAuth("reset"),
+  "admin-reset-password": (button) => {
+    if (!state.officer) return;
+    const account = state.officerData.applications?.find((entry) => entry.user_id === button.dataset.id);
+    if (!account) return;
+    confirmAction("Issue a temporary password?", "Verify " + account.full_name + "'s identity first. This replaces their current password. Share the new password privately.", "Reset password", async () => {
+      const result = await api.adminResetPassword(account.user_id);
+      showDialog("password-result", "Temporary password", view.credentialsResult([result]));
+    });
+  },
+  "toggle-password": (button) => {
+    const field = button.parentElement.querySelector("input");
+    if (!field) return;
+    const show = field.type === "password";
+    field.type = show ? "text" : "password";
+    button.textContent = show ? "Hide" : "Show";
+    button.setAttribute("aria-pressed", String(show));
+  },
   "update-password": () => openAuth("password"),
   "refresh-content": () => refreshContent(true),
   "refresh-account": () => refreshAccount(),
@@ -946,13 +969,8 @@ function profileFrom(values) {
   const full_name = values.get("full_name").trim();
   const member_code = values.get("member_code").trim();
   const committee = values.get("committee").trim();
-  const requested_role = values.get("requested_role");
-  const requested_position = requested_role === "org_officer" ? values.get("requested_position") : null;
   if (!full_name || !member_code) throw new Error("Enter your full name and student ID or member code.");
-  if (requested_role === "org_officer" && !officerPositions.includes(requested_position)) {
-    throw new Error("Choose the officer position you are applying for.");
-  }
-  return { full_name, member_code, committee, requested_role, requested_position };
+  return { full_name, member_code, committee };
 }
 
 async function submitRecord(values) {
@@ -1030,9 +1048,10 @@ const forms = {
     if (password.length < 12 || new TextEncoder().encode(password).length > 72) {
       throw new Error("Use a password between 12 characters and 72 UTF-8 bytes.");
     }
+    await api.requireNoEmailConfirmation();
     const data = await api.checked(api.client.auth.signUp({
       email: values.get("email").trim(), password,
-      options: { emailRedirectTo: api.appUrl, data: { ...profileFrom(values), yapac_signup: true } },
+      options: { data: { ...profileFrom(values), yapac_signup: true } },
     }));
     signingUp = false;
     signupPanel.replaceChildren();
@@ -1041,12 +1060,8 @@ const forms = {
       await authChanged("SIGNED_IN", data.session);
       location.hash = "#account";
     } else {
-      showDialog("email-sent", "Check your email", "<p>Verify your email, then sign in to view your approval status.</p>");
+      showDialog("setup-required", "Registration setup required", "<p>The account server has not disabled email confirmation yet. Contact your administrator to complete account setup without email verification.</p>");
     }
-  },
-  reset: async (values) => {
-    await api.checked(api.client.auth.resetPasswordForEmail(values.get("email").trim(), { redirectTo: api.appUrl }));
-    showDialog("email-sent", "Check your email", "<p>If a YAPAC account uses that email, you can open the reset link to choose a new password.</p>");
   },
   password: async (values) => {
     await api.checked(api.client.auth.updateUser({ password: values.get("password") }));
@@ -1087,6 +1102,20 @@ const forms = {
     renderOfficerResults(adminTab());
     showToast("Account status saved.");
   },
+  accountRole: async (values, form) => {
+    if (!state.officer || !api.client) throw new Error("Admin access is required.");
+    const account = state.officerData.roles?.find((item) => item.user_id === form.dataset.id);
+    const nextRole = values.get("account_role");
+    if (!account || !["admin", "user"].includes(nextRole)) return;
+    if (account.account_role === nextRole) return;
+    await api.setAccountRole(account.user_id, nextRole);
+    if (!state.officer) return;
+    state.officerData.roles = await api.accountDirectory();
+    state.attendanceDirectory = null;
+    delete state.officerData.attendance;
+    renderOfficerResults("roles");
+    showToast("Account role updated.");
+  },
   chat: async (values, form) => {
     const body = values.get("body").trim();
     const active = state.chat;
@@ -1100,11 +1129,9 @@ const forms = {
   "upload-accounts": async () => {
     if (!state.officer || !csvRows.length) return;
     if (!api.client) throw new Error(setupMessage);
-    const results = await api.inviteAccounts(csvRows);
+    const results = await api.createAccounts(csvRows);
     if (dialogKind === "upload-accounts" && state.officer) {
-      showDialog("upload-result", "Account invitation results", '<ul class="upload-preview">'
-        + results.map((item) => "<li><strong>" + html(item.email) + "</strong> · " + html(item.message) + "</li>").join("")
-        + "</ul>");
+      showDialog("upload-result", "Account creation results", view.credentialsResult(results));
     }
     csvRows = [];
     await Promise.all([refreshOfficer("applications"), refreshOfficer("approvals")]);
@@ -1227,7 +1254,7 @@ document.addEventListener("input", (event) => {
   }
   if (field.id === "account-search") {
     state.accountSearch = field.value;
-    renderOfficerResults("applications");
+    renderOfficerResults(adminTab() === "roles" ? "roles" : "applications");
     return;
   }
   if (field.id !== "catalog-search") return;
@@ -1318,6 +1345,7 @@ confirmDialog.addEventListener("close", () => {
 });
 dialog.addEventListener("close", () => {
   if (dialog.open) return;
+  dialogContent.replaceChildren();
   dialogKind = "";
   editContext = null;
   activityStatusContext = null;
@@ -1342,6 +1370,7 @@ window.addEventListener("appinstalled", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
+  if (state.session && !state.accessLoading) void refreshAccount({ quiet: true });
   if (api.client && memberAccess() && Date.now() - lastContentLoad > 45000) void refreshContent();
   if (state.chat) void refreshChat(state.chat);
   if (route.name === "attendance") void refreshAttendance();
@@ -1354,7 +1383,8 @@ renderPage();
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data?.type !== "yapac-open-notification") return;
-    if (route.name === "attendance") void refreshAttendance();
+    if (route.name === "account" || !memberAccess()) void refreshAccount({ quiet: true });
+    else if (route.name === "attendance") void refreshAttendance();
     else void refreshContent(true);
   });
   void navigator.serviceWorker.register("./sw.js").catch(() => {
@@ -1362,6 +1392,9 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   });
 }
 if (api.client) {
+  setInterval(() => {
+    if (state.session && state.application?.status === "pending" && !state.accessLoading && document.visibilityState === "visible") void refreshAccount({ quiet: true });
+  }, 20000);
   api.client.auth.onAuthStateChange((event, session) => {
     setTimeout(() => { void authChanged(event, session); }, 0);
   });

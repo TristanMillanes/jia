@@ -1,4 +1,4 @@
-const CACHE_VERSION = "4";
+const CACHE_VERSION = "6";
 const CACHE_PREFIX = "yapac-" + self.registration.scope + "-";
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const SHELL = [
@@ -51,20 +51,21 @@ self.addEventListener("push", (event) => {
   }
   const isId = (value) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
   const announcementId = isId(payload.announcementId) ? payload.announcementId : "";
-  const attendance = payload.type === "attendance";
+  const type = ["attendance", "account", "event"].includes(payload.type) ? payload.type : "announcement";
+  const eventId = isId(payload.eventId) ? payload.eventId : "";
   const notificationTag = isId(payload.dispatchId) ? payload.dispatchId : announcementId || "yapac-announcement";
   event.waitUntil(self.registration.showNotification(payload.title || "YAPAC announcement", {
     body: payload.body || "Open the app to read the latest announcements.",
     icon: new URL("./assets/icon-192.png", self.registration.scope).href,
     tag: notificationTag,
-    data: { announcementId, attendance },
+    data: { announcementId, eventId, type },
   }));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const { announcementId, attendance } = event.notification.data ?? {};
-  const path = attendance ? "./#attendance" : announcementId ? "./#notice/" + encodeURIComponent(announcementId) : "./#announcements";
+  const { announcementId, attendance, eventId, type } = event.notification.data ?? {};
+  const path = attendance || type === "attendance" ? "./#attendance" : type === "account" ? "./#account" : type === "event" ? (eventId ? "./#event/" + encodeURIComponent(eventId) : "./#events") : announcementId ? "./#notice/" + encodeURIComponent(announcementId) : "./#announcements";
   const destination = new URL(path, self.registration.scope).href;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

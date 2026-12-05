@@ -34,6 +34,20 @@ const table = {
   attendanceRecords: "yapac_attendance_records",
 };
 
+// Fail closed: if the hosted Auth project would send a confirmation email,
+ // do not submit signup. The public Auth settings response contains no secrets.
+export async function requireNoEmailConfirmation() {
+  const response = await fetch(config.supabaseUrl.replace(/\/$/, "") + "/auth/v1/settings", {
+    headers: { apikey: config.supabasePublishableKey },
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Cannot verify registration settings. Please try again or contact the admin.");
+  const settings = await response.json();
+  if (settings.mailer_autoconfirm !== true || settings.disable_signup === true || settings.external?.email !== true) {
+    throw new Error("Registration is paused. The admin must enable signup and turn off Confirm email in Supabase before members can register.");
+  }
+}
+
 export async function checked(request) {
   const { data, error } = await request;
   if (error) throw error;
@@ -72,6 +86,7 @@ export function sendAccountRequest(payload) {
 }
 
 export function officerRecords(section) {
+  if (section === "roles") return rpcList("yapac_account_directory", {});
   if (section === "approvals") return list(table.applications, (query) =>
     query.eq("status", "pending").order("created_at", { ascending: false }).order("user_id"));
   const query = (request) => request.order(section === "attendance" ? "attendance_date" : "created_at", { ascending: false })
@@ -110,6 +125,10 @@ async function rpcList(name, args) {
 }
 
 export const activePeople = () => rpcList("yapac_active_people", {});
+export const accountDirectory = () => rpcList("yapac_account_directory", {});
+export function setAccountRole(userId, role) {
+  return checked(client.rpc("yapac_set_account_role", { target_user: userId, next_role: role }));
+}
 export const attendanceActivities = (personId = null) => rpcList("yapac_activity_options", { for_person: personId });
 export const attendanceRoster = (activity) => rpcList("yapac_activity_roster", {
   activity_kind: activity.kind, activity_id: activity.id,
@@ -166,13 +185,14 @@ export async function reviewApplication(application, status, role, position) {
   const updated = await checked(client.from(table.applications).update({
     status, member_role: role, member_position: position,
   }).eq("user_id", application.user_id).eq("status", application.status)
-    .eq("member_role", application.member_role).select().maybeSingle());
+    .eq("member_role", application.member_role)
+    [application.member_position == null ? "is" : "eq"]("member_position", application.member_position ?? null).select().maybeSingle());
   if (!updated) throw new Error("This application changed. Refresh the list and try again.");
   return updated;
 }
 
-export async function inviteAccounts(accounts) {
-  const { data, error } = await client.functions.invoke("invite-accounts", { body: { accounts } });
+async function accountAdmin(body) {
+  const { data, error } = await client.functions.invoke("invite-accounts", { body });
   if (error) {
     if (error.context instanceof Response) {
       const failure = await error.context.json().catch(() => null);
@@ -180,7 +200,15 @@ export async function inviteAccounts(accounts) {
     }
     throw error;
   }
-  return data.results;
+  return data;
+}
+
+export async function createAccounts(accounts) {
+  return (await accountAdmin({ accounts })).results;
+}
+
+export async function adminResetPassword(user_id) {
+  return (await accountAdmin({ action: "reset", user_id })).result;
 }
 
 export const CHAT_PAGE_SIZE = 60;

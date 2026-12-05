@@ -14,7 +14,8 @@ interface Delivery {
   claim_id: string;
   announcement_id: string | null;
   dispatch_id?: string;
-  notification_type?: "announcement" | "attendance";
+  notification_type?: "announcement" | "attendance" | "event" | "account";
+  event_id?: string | null;
   title: string;
   endpoint: string;
   p256dh: string;
@@ -62,7 +63,8 @@ async function deliver(job: Delivery, vapidDetails: VapidDetails): Promise<Outco
   if (!isPushEndpoint(job.endpoint)) return "gone";
   const dispatchId = job.dispatch_id ?? job.announcement_id;
   if (!dispatchId) return "failed";
-  const attendance = job.notification_type === "attendance";
+  const type = job.notification_type ?? "announcement";
+  const bodies = { attendance: "Open My Attendance to see your record.", account: "Your administrator approved your account. Open YAPAC to access the portal.", event: "Open YAPAC to see the latest event details.", announcement: "Open YAPAC to read the campus update." };
 
   try {
     await webpush.sendNotification({
@@ -70,8 +72,9 @@ async function deliver(job: Delivery, vapidDetails: VapidDetails): Promise<Outco
       keys: { p256dh: job.p256dh, auth: job.auth_secret },
     }, JSON.stringify({
       title: "YAPAC · " + job.title,
-      body: attendance ? "Open My Attendance to see your record." : "Open the app to read the announcement.",
-      type: attendance ? "attendance" : "announcement",
+      body: bodies[type] ?? bodies.announcement,
+      type,
+      eventId: job.event_id,
       announcementId: job.announcement_id,
       dispatchId,
     }), {

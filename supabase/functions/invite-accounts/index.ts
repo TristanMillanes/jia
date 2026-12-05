@@ -36,7 +36,7 @@ Deno.serve(async (request) => {
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const siteUrl = Deno.env.get("YAPAC_SITE_URL");
   if (!projectUrl || !serviceKey || !siteUrl) {
-    return Response.json({ error: "Account invitations need the YAPAC_SITE_URL configuration." }, { status: 503 });
+    return Response.json({ error: "Account management needs the YAPAC_SITE_URL configuration." }, { status: 503 });
   }
 
   const redirect = new URL(siteUrl);
@@ -49,8 +49,8 @@ Deno.serve(async (request) => {
     Vary: "Origin",
   };
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-  const reply = (body: object, status = 200) => Response.json(body, { status, headers: cors });
-  if (request.method !== "POST") return reply({ error: "Use POST for account invitations." }, 405);
+  const reply = (body: object, status = 200) => Response.json(body, { status, headers: { ...cors, "Cache-Control": "no-store" } });
+  if (request.method !== "POST") return reply({ error: "Use POST for account management." }, 405);
 
   const authorization = request.headers.get("Authorization") ?? "";
   if (!authorization.startsWith("Bearer ")) return reply({ error: "Sign in first." }, 401);
@@ -62,13 +62,30 @@ Deno.serve(async (request) => {
   const { data: officer, error: officerError } = await admin.from("yapac_officers")
     .select("user_id").eq("user_id", identity.user.id).maybeSingle();
   if (officerError) return reply({ error: "The officer role could not be checked." }, 503);
-  if (!officer) return reply({ error: "Only YAPAC officers can send account invitations." }, 403);
+  if (!officer) return reply({ error: "Only YAPAC administrators can manage accounts." }, 403);
 
+  // Use server-generated high-entropy temporary passwords; never send email.
+  const temporaryPassword = () => "Yp!" + Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, "0")).join("");
+  let body;
   let rows: AccountRow[];
   const raw = await request.text();
   if (raw.length > 24000) return reply({ error: "The upload is too large." }, 413);
   try {
-    rows = parseRows(JSON.parse(raw).accounts);
+    body = JSON.parse(raw);
+    if (body.action === "reset") {
+      const userId = String(body.user_id ?? "");
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(userId)) return reply({ error: "Invalid account." }, 400);
+      // Never let this endpoint change an admin password, including the caller's.
+      const { data: targetOfficer, error: targetError } = await admin.from("yapac_officers").select("user_id").eq("user_id", userId).maybeSingle();
+      if (targetError || targetOfficer || userId === identity.user.id) return reply({ error: "Admin password resets must be handled in the Supabase dashboard." }, 403);
+      const { data: application, error: applicationError } = await admin.from("yapac_applications").select("email").eq("user_id", userId).maybeSingle();
+      if (applicationError || !application) return reply({ error: "Member account not found." }, 404);
+      const password = temporaryPassword();
+      const { error } = await admin.auth.admin.updateUserById(userId, { password });
+      if (error) return reply({ error: "Unable to reset the member password." }, 400);
+      return reply({ result: { email: application.email, status: "reset", message: "Temporary password issued.", password } });
+    }
+    rows = parseRows(body.accounts);
   } catch (error) {
     return reply({ error: error instanceof SyntaxError ? "Invalid upload." : (error as Error).message }, 400);
   }
@@ -76,16 +93,17 @@ Deno.serve(async (request) => {
   const results = [];
   for (const row of rows) {
     const { email, ...profile } = row;
-    const { error } = await admin.auth.admin.inviteUserByEmail(email, {
-      redirectTo: redirect.href,
-      data: { ...profile, yapac_signup: true },
+    const password = temporaryPassword();
+    const { error } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true,
+      user_metadata: { ...profile, yapac_signup: true },
     });
     if (error) {
       const existing = error.code === "email_exists" || error.code === "user_already_exists";
       results.push({ email, status: existing ? "existing" : "failed",
         message: existing ? "An account already exists." : error.message });
     } else {
-      results.push({ email, status: "invited", message: "Invitation sent. Account is pending approval." });
+      results.push({ email, status: "created", message: "Created · pending approval.", password });
     }
   }
 

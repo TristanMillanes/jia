@@ -41,12 +41,13 @@
   <header class="nav-surface" id="app-header" hidden>
     <nav class="nav-wrap wrap" aria-label="Main navigation">
       <a class="wordmark" href="#home" aria-label="YAPAC home">
-        <img src="./assets/yapac-seal.png" width="48" height="48" alt="">
+        <img src="./assets/yapac-seal.png" width="48" height="48" alt=""><span class="brand-text">YAPAC<small>Member portal</small></span>
       </a>
       <div class="nav-links" id="main-nav-links">
         <a class="sidebar-logo" href="#home" aria-label="YAPAC dashboard">
-          <img src="./assets/yapac-seal.png" alt="" width="57" height="57">
+          <img src="./assets/yapac-seal.png" alt="" width="50" height="50"><span class="brand-text">YAPAC<small>SLSU · Lucena</small></span>
         </a>
+        <span class="nav-group-label">WORKSPACE</span>
         <a href="#home" data-nav="home"><svg class="icon" aria-hidden="true"><use href="#i-dashboard"/></svg>Dashboard</a>
         <a href="#attendance" data-nav="attendance"><svg class="icon" aria-hidden="true"><use href="#i-attendance"/></svg>My Attendance</a>
         <a href="#announcements/meeting" data-nav="meetings"><svg class="icon" aria-hidden="true"><use href="#i-notice"/></svg>Meeting Notices</a>
@@ -55,18 +56,21 @@
         <a href="#events" data-nav="events"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Events</a>
         <a href="#chat" data-nav="chat"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Chat</a>
         <div class="nav-admin" id="admin-nav" aria-label="Admin links" hidden>
+          <span class="nav-group-label">ADMINISTRATION</span>
           <a href="#officer" data-nav="officer"><svg class="icon" aria-hidden="true"><use href="#i-dashboard"/></svg>Admin Desk</a>
           <a href="#officer/approvals" data-nav="admin-approvals"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>Account Approval</a>
           <a href="#officer/applications" data-nav="admin-applications"><svg class="icon" aria-hidden="true"><use href="#i-accounts"/></svg>Account Management</a>
+          <a href="#officer/roles" data-nav="admin-roles"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>Roles &amp; Access</a>
           <a href="#officer/attendance" data-nav="admin-attendance"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Member Attendance</a>
         </div>
         <button type="button" class="mobile-install" data-action="install">Install app</button>
       </div>
+      <div class="desktop-location"><span>Member portal</span><strong id="nav-page-name">Dashboard</strong></div>
       <div class="nav-actions">
         <button class="icon-button labeled-icon install-nav" type="button" data-action="install">
           <svg class="icon" aria-hidden="true"><use href="#i-install"/></svg><span>Install</span>
         </button>
-        <button class="icon-button" type="button" data-action="notifications" aria-label="Phone notifications" title="Phone notifications">
+        <button class="icon-button notification-button" type="button" data-action="notifications" aria-label="Phone notifications" title="Phone notifications">
           <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
         </button>
         <a class="button button-primary account-nav" href="#account" data-nav="account">Account</a>
@@ -84,32 +88,42 @@
       <div class="signin-brand-inner">
         <img class="signin-logo" src="./assets/yapac-seal.png" alt="YAPAC logo" width="100" height="100">
         <div>
-          <p class="signin-brand-name">Youth Alliance for Performing <span>Arts and Culture</span></p>
+          <p class="brand-eyebrow">CREATIVITY · COMMUNITY · CULTURE</p>
+          <p class="signin-brand-name">Find your stage. <span>Stay connected.</span></p>
+          <p class="brand-description">The digital home of the Youth Alliance for Performing Arts and Culture.</p>
           <p class="signin-campus">Southern Luzon State University · Lucena Campus</p>
+        </div>
+        <div class="brand-disciplines" aria-label="Arts disciplines">
+          <span><svg class="icon"><use href="#i-dance"/></svg> Dance</span>
+          <span><svg class="icon"><use href="#i-music"/></svg> Music</span>
+          <span><svg class="icon"><use href="#i-theater"/></svg> Theater</span>
+          <span><svg class="icon"><use href="#i-culture"/></svg> Culture</span>
         </div>
       </div>
     </section>
     <section class="signin-card" id="access-gate" aria-labelledby="gate-title">
+      <p class="form-eyebrow">YAPAC MEMBER PORTAL</p>
       <h1 id="gate-title">Sign in to YAPAC</h1>
+      <p id="gate-subtitle" class="gate-subtitle">Welcome back. Your campus community awaits.</p>
       <div class="access-tabs" id="access-tabs" role="group" aria-label="Account options" hidden>
         <button type="button" data-action="show-signin" aria-pressed="true">Sign in</button>
         <button type="button" data-action="show-signup" aria-pressed="false">Sign up</button>
       </div>
       <div id="signin-panel">
         <form id="signin-form" data-form="signin" method="post">
-          <label class="field">Email address
+          <label class="field">Email / sign-in ID
             <input name="email" type="email" autocomplete="username" maxlength="254"
               placeholder="you@example.com" required>
           </label>
           <label class="field">Password
-            <input name="password" type="password" autocomplete="current-password" maxlength="128"
-              placeholder="Enter your password" required>
+            <span class="password-field"><input name="password" type="password" autocomplete="current-password" maxlength="128"
+              placeholder="Enter your password" required><button type="button" data-action="toggle-password" aria-pressed="false">Show</button></span>
           </label>
           <button id="signin-submit" class="button button-primary" type="submit" disabled>Sign in</button>
           <p class="form-feedback" role="status"></p>
         </form>
         <div id="signin-help" class="signin-help" hidden>
-          <button type="button" class="text-button" data-action="reset-password">Forgot password?</button>
+          <button type="button" class="text-button" data-action="reset-password">Need a password reset?</button>
         </div>
         <p id="signin-note" class="form-note">Open YAPAC through a local server or your hosted website. Setup steps are in README.md.</p>
         <noscript><p class="form-note">Enable JavaScript to sign in.</p></noscript>
@@ -120,6 +134,13 @@
     <div id="app-view" hidden></div>
   </main>
 
+  <nav class="mobile-bottom" id="mobile-bottom" aria-label="Quick navigation" hidden>
+    <a href="#home" data-nav="home"><svg class="icon"><use href="#i-dashboard"/></svg><span>Home</span></a>
+    <a href="#attendance" data-nav="attendance"><svg class="icon"><use href="#i-attendance"/></svg><span>Attendance</span></a>
+    <a href="#events" data-nav="events"><svg class="icon"><use href="#i-calendar"/></svg><span>Events</span></a>
+    <a href="#chat" data-nav="chat"><svg class="icon"><use href="#i-chat"/></svg><span>Chat</span></a>
+    <a href="#account" data-nav="account"><svg class="icon"><use href="#i-user"/></svg><span>Account</span></a>
+  </nav>
   <footer class="site-footer" id="app-footer" hidden>
     <div class="wrap footer-inner">
       <div>
