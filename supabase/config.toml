@@ -1,0 +1,7 @@
+project_id = "yapac-web-app"
+
+[functions.send-push]
+verify_jwt = false
+
+[functions.invite-accounts]
+verify_jwt = false

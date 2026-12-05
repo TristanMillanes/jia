@@ -1,0 +1,48 @@
+const { readFileSync } = require("node:fs");
+const { createServer } = require("node:http");
+const { join } = require("node:path");
+
+const assetTypes = [
+  ["index.html", "text/html"],
+  ["style.css", "text/css"],
+  ["script.js", "text/javascript"],
+];
+
+const assets = new Map();
+for (const [filename, mimeType] of assetTypes) {
+  const body = readFileSync(join(__dirname, filename));
+  assets.set("/" + filename, {
+    body,
+    headers: {
+      "Content-Type": mimeType + "; charset=utf-8",
+      "Content-Length": body.length,
+      "Cache-Control": "public, max-age=300",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+assets.set("/", assets.get("/index.html"));
+
+const server = createServer((request, response) => {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    response.writeHead(405, { Allow: "GET, HEAD" });
+    response.end();
+    return;
+  }
+
+  const pathname = request.url.split("?", 1)[0];
+  const asset = assets.get(pathname);
+  if (!asset) {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+
+  response.writeHead(200, asset.headers);
+  response.end(request.method === "HEAD" ? undefined : asset.body);
+});
+
+const port = Number(process.env.PORT || 10000);
+server.listen(port, "0.0.0.0", () => {
+  console.log("Jia portfolio listening on port " + server.address().port);
+});

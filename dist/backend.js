@@ -1,0 +1,291 @@
+import { config } from "./config.js";
+
+function getMode() {
+  try {
+    const url = new URL(config.supabaseUrl);
+    const clientKey = /^(sb_publishable_|eyJ)[A-Za-z0-9_.-]+$/.test(config.supabasePublishableKey);
+    if (!["https:", "http:"].includes(url.protocol) || !clientKey || !window.supabase) return "setup";
+    if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return "setup";
+    return "live";
+  } catch {
+    return "setup";
+  }
+}
+
+const hashParameters = new URLSearchParams(location.hash.slice(1));
+const authQuery = new URLSearchParams(location.search);
+export const emailReturn = {
+  type: hashParameters.get("type"),
+  error: hashParameters.get("error_description") || authQuery.get("error_description"),
+};
+export const mode = getMode();
+export const client = mode === "live" ? window.supabase.createClient(config.supabaseUrl, config.supabasePublishableKey) : null;
+export const appUrl = new URL("./", location.href).href;
+export const pushConfigured = /^[A-Za-z0-9_-]{87}$/.test(config.vapidPublicKey);
+
+const table = {
+  events: "yapac_events",
+  announcements: "yapac_announcements",
+  applications: "yapac_applications",
+  officers: "yapac_officers",
+  chat: "yapac_chat_messages",
+  push: "yapac_push_subscriptions",
+  attendance: "yapac_attendance_sessions",
+  attendanceRecords: "yapac_attendance_records",
+};
+
+export async function checked(request) {
+  const { data, error } = await request;
+  if (error) throw error;
+  return data;
+}
+
+async function list(tableName, makeQuery, columns = "*") {
+  const collected = [];
+  const pageSize = 200;
+  for (let start = 0; ; start += pageSize) {
+    const page = await checked(makeQuery(client.from(tableName).select(columns)).range(start, start + pageSize - 1));
+    collected.push(...page);
+    if (page.length < pageSize) return collected;
+  }
+}
+
+export async function memberContent() {
+  const [events, announcements] = await Promise.all([
+    list(table.events, (query) => query.eq("is_published", true).order("starts_at").order("id")),
+    list(table.announcements, (query) => query.eq("is_published", true)
+      .order("published_at", { ascending: false }).order("id")),
+  ]);
+  return { events, announcements };
+}
+
+export async function accountAccess(userId) {
+  const [officer, application] = await Promise.all([
+    checked(client.from(table.officers).select("display_name").eq("user_id", userId).maybeSingle()),
+    checked(client.from(table.applications).select("*").eq("user_id", userId).maybeSingle()),
+  ]);
+  return { officer, application };
+}
+
+export function sendAccountRequest(payload) {
+  return checked(client.from(table.applications).insert(payload).select().single());
+}
+
+export function officerRecords(section) {
+  if (section === "approvals") return list(table.applications, (query) =>
+    query.eq("status", "pending").order("created_at", { ascending: false }).order("user_id"));
+  const query = (request) => request.order(section === "attendance" ? "attendance_date" : "created_at", { ascending: false })
+    .order(section === "applications" ? "user_id" : "id");
+  return list(table[section], query);
+}
+
+export function attendanceFor(userId) {
+  return list(table.attendanceRecords, (query) => query.eq("user_id", userId)
+    .order("recorded_at", { ascending: false }).order("id"),
+  "id,status,remarks,recorded_at,session:yapac_attendance_sessions(title,attendance_date,meeting_id,event_id)");
+}
+
+export function uploadAttendance(requestId, activity, rows, mode = "post") {
+  return checked(client.rpc("yapac_upload_attendance", {
+    request_id: requestId, activity_kind: activity.kind, activity_id: activity.id,
+    entries: rows, submission_mode: mode,
+  }));
+}
+
+export function changeActivityStatus(activity, nextStatus) {
+  return checked(client.rpc("yapac_set_activity_status", {
+    activity_kind: activity.kind, activity_id: activity.id,
+    expected_update: activity.updated_at, next_status: nextStatus,
+  }));
+}
+
+async function rpcList(name, args) {
+  const rows = [];
+  const pageSize = 200;
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await checked(client.rpc(name, args).range(offset, offset + pageSize - 1));
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+}
+
+export const activePeople = () => rpcList("yapac_active_people", {});
+export const attendanceActivities = (personId = null) => rpcList("yapac_activity_options", { for_person: personId });
+export const attendanceRoster = (activity) => rpcList("yapac_activity_roster", {
+  activity_kind: activity.kind, activity_id: activity.id,
+});
+
+export async function noticeRecipients(noticeId) {
+  const recipients = await list("yapac_notice_recipients",
+    (query) => query.eq("notice_id", noticeId).order("user_id"), "user_id");
+  return recipients.map((person) => person.user_id);
+}
+
+const meetingFiles = "yapac-meeting-notices";
+const wordDocumentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+export async function uploadNoticeDocument(file, kind) {
+  if (!file?.size || file.size > 8 * 1024 * 1024) throw new Error("Choose a file no larger than 8 MB.");
+  const extension = file.name.toLowerCase().split(".").at(-1);
+  const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+  const pdf = extension === "pdf" && new TextDecoder().decode(header) === "%PDF-";
+  const docx = kind === "minutes" && extension === "docx"
+    && header[0] === 0x50 && header[1] === 0x4b && header[2] === 0x03 && header[3] === 0x04;
+  if (!pdf && !docx) throw new Error(kind === "minutes" ? "Choose a valid PDF or DOCX file." : "Choose a valid PDF file.");
+  const path = crypto.randomUUID() + "." + (pdf ? "pdf" : "docx");
+  await checked(client.storage.from(meetingFiles).upload(path, file, {
+    contentType: pdf ? "application/pdf" : wordDocumentType, upsert: false,
+  }));
+  return path;
+}
+
+export function removeNoticeDocument(path) {
+  return checked(client.storage.from(meetingFiles).remove([path]));
+}
+
+export function downloadNoticeDocument(path) {
+  return checked(client.storage.from(meetingFiles).download(path));
+}
+
+export async function saveOfficerRecord(section, payload, existing, recipients = []) {
+  if (section === "announcements") {
+    return checked(client.rpc("yapac_save_notice", {
+      target_id: existing?.id ?? null, expected_update: existing?.updated_at ?? null,
+      notice: payload, people: recipients,
+    }).single());
+  }
+  const records = client.from(table[section]);
+  if (!existing) return checked(records.insert(payload).select().single());
+  const result = await checked(records.update(payload).eq("id", existing.id)
+    .eq("updated_at", existing.updated_at).select().maybeSingle());
+  if (!result) throw new Error("This record changed. Refresh the list and open it again.");
+  return result;
+}
+
+export async function reviewApplication(application, status, role, position) {
+  const updated = await checked(client.from(table.applications).update({
+    status, member_role: role, member_position: position,
+  }).eq("user_id", application.user_id).eq("status", application.status)
+    .eq("member_role", application.member_role).select().maybeSingle());
+  if (!updated) throw new Error("This application changed. Refresh the list and try again.");
+  return updated;
+}
+
+export async function inviteAccounts(accounts) {
+  const { data, error } = await client.functions.invoke("invite-accounts", { body: { accounts } });
+  if (error) {
+    if (error.context instanceof Response) {
+      const failure = await error.context.json().catch(() => null);
+      if (failure?.error) throw new Error(failure.error);
+    }
+    throw error;
+  }
+  return data.results;
+}
+
+export const CHAT_PAGE_SIZE = 60;
+
+export function chatHistory(room, before) {
+  let query = client.from(table.chat).select("id,room,sender_id,sender_name,body,created_at")
+    .eq("room", room).order("id", { ascending: false }).limit(CHAT_PAGE_SIZE);
+  if (before !== undefined) query = query.lt("id", before);
+  return checked(query);
+}
+
+export function postMessage(room, body) {
+  return checked(client.from(table.chat).insert({ room, body }).select().single());
+}
+
+export function listenForChat(room, onMessage, onStatus) {
+  const channel = client.channel("yapac-chat:" + room + ":" + crypto.randomUUID())
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: table.chat, filter: "room=eq." + room },
+      (event) => onMessage(event.new))
+    .subscribe(onStatus);
+  return () => { void client.removeChannel(channel); };
+}
+
+export function supportsPush() {
+  return window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+
+async function activeWorker() {
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (registration?.active) return registration;
+  let timer;
+  try {
+    return await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("The app is still loading. Reload and try again.")), 6500);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeKey(key) {
+  return key?.replace(/=+$/, "");
+}
+
+function vapidBytes() {
+  return Uint8Array.from(atob(config.vapidPublicKey.replaceAll("-", "+").replaceAll("_", "/") + "="),
+    (character) => character.charCodeAt(0));
+}
+
+export async function localPushStatus() {
+  const registration = await activeWorker();
+  const subscription = await registration.pushManager.getSubscription();
+  if (!subscription) return { local: false, registered: false };
+  const row = await checked(client.from(table.push).select("endpoint").eq("endpoint", subscription.endpoint).maybeSingle());
+  return { local: true, registered: Boolean(row) };
+}
+
+export async function enableDeviceNotifications() {
+  // Ask synchronously from the click before waiting on network or worker readiness.
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") throw new Error(
+    permission === "denied" ? "Allow notifications in your device or browser settings first." : "Notification permission is still off."
+  );
+
+  const registration = await activeWorker();
+  const manager = registration.pushManager;
+  const key = vapidBytes();
+  let subscription = await manager.getSubscription();
+  if (subscription) {
+    const currentKey = new Uint8Array(subscription.options.applicationServerKey ?? []);
+    if (currentKey.length !== key.length || currentKey.some((byte, index) => byte !== key[index])) {
+      await disableDeviceNotifications();
+      subscription = null;
+    }
+  }
+
+  let created = false;
+  if (!subscription) {
+    subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    created = true;
+  }
+  const serialized = subscription.toJSON();
+  try {
+    await checked(client.from(table.push).upsert({
+      endpoint: subscription.endpoint,
+      p256dh: normalizeKey(serialized.keys.p256dh),
+      auth_secret: normalizeKey(serialized.keys.auth),
+    }, { onConflict: "endpoint" }));
+  } catch (error) {
+    if (created) await subscription.unsubscribe().catch(() => {});
+    throw error;
+  }
+}
+
+export async function disableDeviceNotifications() {
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = await registration?.pushManager?.getSubscription();
+  if (!subscription) return;
+  await subscription.unsubscribe();
+  try {
+    await checked(client.from(table.push).delete().eq("endpoint", subscription.endpoint));
+  } catch {
+    // A deactivated endpoint is removed from Supabase when the push service reports it as gone.
+  }
+}

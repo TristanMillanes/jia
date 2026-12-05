@@ -1,0 +1,612 @@
+import {
+  accountStatuses, activityKey, activityStatuses, asLocalInput, attendanceIsOpen, attendanceStatuses,
+  clock, dateTime, day, disciplines, escapeHTML as html,
+  formatManila, memberRoles, noticeKinds, officerPositions, rooms,
+} from "./content.js";
+
+export const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+export const action = (label, name, style = "outline") =>
+  `<button class="button button-${style}" type="button" data-action="${name}">${label}</button>`;
+export const feedback = '<p class="form-feedback" role="status"></p>';
+export const empty = (message) => `<p class="empty">${html(message)}</p>`;
+const linkTo = (route, label, style = "primary") =>
+  `<a class="button button-${style}" href="#${route}">${label}</a>`;
+
+function title(name, description = "", actions = "") {
+  return `<div class="page-heading"><div><h1>${name}</h1>${description ? `<p>${description}</p>` : ""}</div>${actions}</div>`;
+}
+
+function panel(heading, message, controls = "") {
+  return `<section class="page-panel"><h2>${heading}</h2><p>${message}</p>${controls}</section>`;
+}
+
+function section(label, url, body, linkLabel) {
+  return `<section class="section-panel">
+    <div class="section-head"><h2>${label}</h2><a href="${url}">${linkLabel}</a></div>
+    <div class="stack">${body}</div>
+  </section>`;
+}
+
+function activityBadge(status) {
+  const key = Object.hasOwn(activityStatuses, status) ? status : "planned";
+  return `<span class="status-label ${key}">${activityStatuses[key]}</span>`;
+}
+
+function activityChangeButton(kind, id) {
+  return `<button type="button" class="button button-outline" data-action="change-activity-status"
+    data-kind="${kind}" data-id="${html(id)}">Change status</button>`;
+}
+
+function eventRow(event) {
+  const date = formatManila(event.starts_at, { day: "numeric" });
+  const month = formatManila(event.starts_at, { month: "short" });
+  return `<a class="event-row" href="#event/${encodeURIComponent(event.id)}">
+    <div class="date-tile" aria-hidden="true"><small>${month}</small><b>${date}</b></div>
+    <div class="row-content"><h3>${html(event.title)}</h3>
+      <p class="meta"><time datetime="${html(event.starts_at)}">${dateTime(event.starts_at)}</time> · ${html(disciplines[event.category])}</p>
+      <p class="meta">${icon("map")}${html(event.venue)}</p>
+    </div>
+    ${activityBadge(event.activity_status)}
+  </a>`;
+}
+
+function announcementRow(notice) {
+  return `<a class="notice-row" href="#notice/${encodeURIComponent(notice.id)}">
+    <span class="notice-icon">${icon(notice.kind === "meeting" ? "calendar" : "notice")}</span>
+    <div class="row-content"><p class="section-tag">${html(noticeKinds[notice.kind])}</p>
+      <h3>${html(notice.title)}</h3><p class="meta">${notice.kind === "meeting" ? dateTime(notice.meeting_at) : day(notice.published_at)}</p>
+    </div>
+    ${notice.kind === "meeting" ? activityBadge(notice.activity_status) : ""}
+  </a>`;
+}
+
+export function home(state) {
+  const upcoming = state.content.events.filter((event) => attendanceIsOpen(event.activity_status)
+    && (event.activity_status === "ongoing" || new Date(event.ends_at ?? event.starts_at) >= Date.now()));
+  const eventList = upcoming.slice(0, 2).map(eventRow).join("") || empty("There are no upcoming events.");
+  const notices = state.content.announcements.slice(0, 3).map(announcementRow).join("") || empty("There are no published announcements.");
+  return `<section class="dashboard-intro">
+    <h1>YAPAC Dashboard</h1>
+    <div class="button-row">${linkTo("attendance", "My Attendance", "gold")}
+      ${state.officer ? linkTo("officer", "Open Admin Desk", "ghost") : linkTo("announcements/meeting", "Meeting notices", "ghost")}</div>
+  </section>
+  <div class="section-grid">
+    ${section("Upcoming events", "#events", eventList, "All events")}
+    ${section("Announcements", "#announcements", notices, "All announcements")}
+  </div>
+  `;
+}
+
+export function siteStatus(connection) {
+  if (connection === "loading") return '<aside class="site-status" role="status">Loading campus updates…</aside>';
+  if (connection === "offline") return `<aside class="site-status" role="status"><strong>Connection unavailable</strong><span>Reconnect to load member updates.</span><button class="text-button" data-action="refresh-content" type="button">Retry</button></aside>`;
+  return "";
+}
+
+export function catalog(sectionName, filter, content, search = "") {
+  const isEvents = sectionName === "events";
+  const labels = isEvents ? disciplines : noticeKinds;
+  const group = isEvents ? "event category" : "announcement type";
+  const buttons = Object.entries({ all: "All", ...labels }).map(([key, label]) =>
+    `<button type="button" class="filter" data-filter="${key}" aria-pressed="${key === filter}">${label}</button>`).join("");
+  return `${isEvents ? title("Events", "Browse performances, workshops, and campus activities.") :
+    filter === "meeting" ? title("Meeting Notices", "Your invitations and meeting notices.") :
+    filter === "minutes" ? title("Minutes of Meeting") : title("Announcements")}
+    <div class="filter-bar">
+      <div class="filters" role="group" aria-label="Filter by ${group}">${buttons}</div>
+      <label class="filter-search">${icon("search")}<input type="search" id="catalog-search"
+        value="${html(search)}" placeholder="Search ${sectionName}" aria-label="Search ${sectionName}"></label>
+    </div>
+    <div id="catalog-results" class="list-results">${catalogResults(sectionName, filter, content, search)}</div>`;
+}
+
+export function catalogResults(sectionName, filter, content, search) {
+  const isEvents = sectionName === "events";
+  const keyword = search.toLowerCase().trim();
+  const list = content[sectionName].filter((item) => {
+    const kind = item.category ?? item.kind;
+    return (filter === "all" || filter === kind)
+      && [item.title, item.venue, item.description ?? item.body]
+        .some((value) => String(value ?? "").toLowerCase().includes(keyword));
+  });
+  if (!list.length) return empty("No " + sectionName + " match this view.");
+  if (!isEvents) return `<div class="stack">${list.map(announcementRow).join("")}</div>`;
+  const now = Date.now();
+  const pastEvent = (event) => event.activity_status === "completed" || event.activity_status === "cancelled"
+    || (event.activity_status !== "ongoing" && new Date(event.ends_at ?? event.starts_at) < now);
+  const past = list.filter(pastEvent).reverse();
+  const upcoming = list.filter((event) => !pastEvent(event));
+  const eventGroup = (label, entries) => entries.length
+    ? `<h2 class="list-head">${label}</h2><div class="stack">${entries.map(eventRow).join("")}</div>` : "";
+  return eventGroup("Upcoming", upcoming) + eventGroup("Past events", past);
+}
+
+export function detail(kind, record, loading) {
+  const isEvent = kind === "event";
+  const group = isEvent ? ["events", "events"] : {
+    meeting: ["announcements/meeting", "meeting notices"],
+    minutes: ["announcements/minutes", "minutes"],
+  }[record?.kind] ?? ["announcements", "announcements"];
+  const back = `<a class="back-link" href="#${group[0]}">Back to ${group[1]}</a>`;
+  if (!record) return back + panel(loading ? "Loading…" : "Unavailable", loading
+    ? "Looking up this campus update." : "This item is unavailable or was unpublished.", action("Refresh", "refresh-content"));
+  const category = isEvent ? disciplines[record.category] : noticeKinds[record.kind];
+  const detailDate = isEvent ? record.starts_at : record.meeting_at;
+  const location = record.venue;
+  const when = detailDate ? `<div><dt>${record.ends_at ? "Starts" : "Date and time"} (PHT)</dt><dd>${dateTime(detailDate)}</dd></div>` : "";
+  const ending = record.ends_at ? `<div><dt>Ends (PHT)</dt><dd>${dateTime(record.ends_at)}</dd></div>` : "";
+  const where = location ? `<div><dt>Venue</dt><dd>${html(location)}</dd></div>` : "";
+  const facts = when || where ? `<dl class="detail-facts">${when}${ending}${where}</dl>` : "";
+  const print = record.kind === "meeting" ? action(icon("print") + " Print notice", "print-notice", "primary") : "";
+  const save = isEvent ? action(icon("calendar") + " Add to calendar", "download-event", "primary") : "";
+  const attachment = record.attachment_path
+    ? action(record.kind === "minutes" ? "Download minutes" : "Download notice PDF", "download-document", "primary") : "";
+  return `<article class="content-width">${back}<div class="page-panel details">
+    <p class="section-tag">${html(category)}${record.notice_no ? " · " + html(record.notice_no) : ""}</p>
+    <div class="detail-heading"><h1>${html(record.title)}</h1>
+      ${isEvent || record.kind === "meeting" ? activityBadge(record.activity_status) : ""}
+    </div>
+    ${isEvent ? "" : `<p class="meta">Published ${day(record.published_at)}${record.audience === "selected" ? " · By invitation" : ""}</p>`}
+    ${facts}<p class="detail-body">${html(record.description ?? record.body)}</p>
+    <div class="button-row">${attachment}${print}${save}${action(icon("link") + " Copy link", "copy-link")}</div>
+  </div></article>`;
+}
+
+export function printableNotice(notice) {
+  return `<img src="./assets/yapac-seal.png" width="64" height="64" alt="YAPAC logo">
+    <h1>${html(notice.title)}</h1>
+    ${notice.notice_no ? `<p><strong>${html(notice.notice_no)}</strong></p>` : ""}
+    <p>${dateTime(notice.meeting_at)} (PHT)</p><p>${html(notice.venue)}</p>
+    <div class="detail-body">${html(notice.body)}</div>`;
+}
+
+const refreshAccount = () => action("Refresh status", "refresh-account");
+
+export function approvalGate(state) {
+  let content;
+  if (state.accessLoading) content = panel("Checking access", "Loading your account and approval status…");
+  else if (state.accessError) content = panel("Account status unavailable", "Check your connection and refresh your account status.", refreshAccount());
+  else content = requestStatus(state);
+  return content + `<div class="gate-actions">${action("Sign out", "signout")}</div>`;
+}
+
+function requestStatus(state) {
+  if (state.officer) return panel("Admin account", "Manage records, publish updates, and review account requests.",
+    linkTo("officer", "Open Admin Desk"));
+  const application = state.application;
+  if (!application) return `<section class="form-card"><h2>Request a YAPAC account</h2>
+    <p>Your campus program and arts interest help the officers review your request.</p>
+    <form data-form="application">
+      ${profileFields()}
+      <label class="field">Message <span class="form-note">Optional</span><textarea name="message" maxlength="500"></textarea></label>
+      <p class="form-note">YAPAC officers use your account details to review your request. Your name appears beside your messages once approved.</p>
+      ${feedback}<div>${submit("Submit request")}</div>
+    </form></section>`;
+  const status = application.status;
+  const description = {
+    pending: "An officer must approve your request before you can enter the app. Use Refresh status to check again.",
+    approved: "You can view your attendance, join the member chat, and enable phone notifications.",
+    declined: "Your request was declined. Contact a YAPAC officer on campus if you need to discuss it.",
+    suspended: "Your account is suspended. Contact a YAPAC officer about reactivating your access.",
+  };
+  const controls = status === "approved"
+    ? `<div class="button-row">${linkTo("chat", "Open member chat")}${action("Notifications", "notifications")}</div>`
+    : refreshAccount();
+  return panel(accountStatuses[status] + (status === "pending" ? " approval" : status === "approved" ? " · " + html(roleLabel(application)) : " account"), description[status], controls);
+}
+
+export function accountPage(state, isJoin = false) {
+  const heading = isJoin
+    ? title("Join YAPAC", "Get involved in dance, music, theater, and cultural presentations at SLSU Lucena.")
+    : title("Your account", state.session ? html(state.session.user.email) : "Manage your YAPAC access.");
+  const accountControls = !isJoin ? panel("Account settings", "Manage your password and notification preferences.",
+    `<div class="button-row">${action("Change password", "update-password")}${action("Notifications", "notifications")}${action("Sign out", "signout")}</div>`) : "";
+  return heading + `<div class="account-grid">${requestStatus(state)}${accountControls}</div>`;
+}
+
+export function chatPage(state, room) {
+  const heading = title("Member chat", "Talk with YAPAC members and officers about campus activities.");
+  if (!state.officer && state.application?.status !== "approved") {
+    const text = state.application?.status === "pending" ? "An officer is reviewing your account." : "Chat is available to approved members.";
+    return heading + panel("Approval required", text, linkTo("account", "Check account status"));
+  }
+  const tabs = Object.entries(rooms).map(([key, label]) =>
+    `<a href="#chat/${key}" class="tab"${room === key ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+  return heading + `<section class="chat-shell" aria-label="Member chat">
+    <div class="chat-toolbar"><nav class="tab-list" aria-label="Chat rooms">${tabs}</nav>
+      <span id="chat-connection" class="connection-status" role="status">Connecting…</span></div>
+    <div class="chat-history" id="chat-history">
+      <button class="text-button" type="button" data-action="older-chat" id="older-chat" hidden>Load earlier messages</button>
+      <div id="chat-messages" class="messages" role="log" aria-label="Chat messages"></div>
+    </div>
+    <form class="chat-compose" data-form="chat">
+      <label class="field">Message<textarea name="body" maxlength="1200" required placeholder="Write a message…" rows="2"></textarea></label>
+      ${submit("Send message")}
+      ${feedback}
+    </form>
+  </section>`;
+}
+
+export function messageBubble(message, userId) {
+  const own = message.sender_id === userId;
+  return `<article class="message${own ? " mine" : ""}">
+    <div class="sender">${own ? "You" : html(message.sender_name)}
+      <time datetime="${html(message.created_at)}">${day(message.created_at)} · ${clock(message.created_at)}</time>
+    </div><p>${html(message.body)}</p>
+  </article>`;
+}
+
+function personBadge(name) {
+  const initials = name.trim().split(/\s+/).slice(0, 2).map((word) => Array.from(word)[0]).join("").toUpperCase();
+  return `<span class="person-badge" aria-hidden="true">${html(initials)}</span>`;
+}
+
+export function attendancePage(state) {
+  const name = state.officer?.display_name ?? state.application?.full_name ?? "YAPAC Member";
+  const role = state.officer ? "Admin" : roleLabel(state.application);
+  const program = state.application?.committee || state.application?.program;
+  const heading = title("My Attendance", "", action("Refresh", "refresh-attendance"));
+  return heading + `<section class="attendance-profile">${personBadge(name)}
+    <div><h2>${html(name)}</h2><p class="meta">${html(role)}${program ? " · " + html(program) : ""}</p></div>
+  </section>` + attendanceHistory(state.attendance, state.attendanceError);
+}
+
+export function individualAttendancePage(state, personId) {
+  const back = '<a class="back-link" href="#officer/attendance/people">Back to member attendance</a>';
+  if (!state.officer) return panel("Admin access required", "Open My Attendance to view your personal record.");
+  if (!state.attendanceDirectory) return back + empty(state.officerError.attendance ? "The member list could not be loaded." : "Loading member portal…");
+  const person = state.attendanceDirectory.find((entry) => entry.user_id === personId);
+  if (!person) return back + empty("This member portal is unavailable.");
+  const profile = state.attendanceProfiles.get(personId);
+  const actions = viewButtons(person);
+  return back + title("Attendance portal", "", actions)
+    + `<section class="attendance-profile">${personBadge(person.full_name)}
+      <div><h2>${html(person.full_name)}</h2><p class="meta">${html(person.program ?? person.member_role)} · ${html(person.email)}</p></div>
+    </section>` + attendanceHistory(profile?.records, profile?.error);
+}
+
+function viewButtons(person) {
+  return `<div class="button-row">${action("Refresh", "refresh-member-attendance")}
+    <button class="button button-primary" type="button" data-action="post-member-attendance" data-id="${html(person.user_id)}">Record attendance</button>
+  </div>`;
+}
+
+function attendanceHistory(entries, error) {
+  if (error) return empty("Attendance could not be loaded. Use Refresh to try again.");
+  if (!entries) return '<p role="status" class="meta">Loading attendance…</p>';
+  if (!entries.length) return empty("No attendance records yet.");
+
+  const counts = Object.keys(attendanceStatuses).map((status) => `<div class="attendance-metric">
+    <span class="status-label ${status}">${attendanceStatuses[status]}</span>
+    <strong>${entries.filter((record) => record.status === status).length}</strong>
+  </div>`).join("");
+  const records = entries.map((record) => {
+    const session = record.session;
+    const label = attendanceStatuses[record.status];
+    const date = session?.attendance_date ? day(session.attendance_date + "T00:00:00+08:00") : "";
+    const type = session?.meeting_id ? "Meeting" : session?.event_id ? "Event" : "";
+    return `<tr><td><strong>${html(session?.title ?? "Meeting or activity")}</strong>
+      ${type ? `<div class="meta">${type}</div>` : ""}</td>
+      <td>${date}</td><td><span class="status-label ${html(record.status)}">${html(label)}</span></td>
+      <td>${record.remarks ? html(record.remarks) : "—"}</td></tr>`;
+  }).join("");
+  return `<div class="attendance-metrics">${counts}</div>
+    <div class="table-wrap" tabindex="0" aria-label="Attendance history">
+      <table class="attendance-table"><thead><tr><th scope="col">Activity</th><th scope="col">Date</th>
+        <th scope="col">Status</th><th scope="col">Remarks</th></tr></thead><tbody>${records}</tbody></table>
+    </div>`;
+}
+
+const adminTabs = Object.freeze({
+  announcements: "Announcements", events: "Events", approvals: "Account Approval",
+  applications: "Account Management", attendance: "Attendance",
+});
+
+export function officerPage(state, sectionName, attendanceView = {}) {
+  const headingText = { approvals: "Account Approval", applications: "Account Management", attendance: "Member Attendance" }[sectionName] ?? "Admin Desk";
+  const description = {
+    approvals: "Review sign-ups and invitations waiting for approval.",
+    applications: "Manage member access and send account invitations.",
+    attendance: "Choose a scheduled meeting or event, or open a member’s attendance history.",
+  }[sectionName] ?? (state.officer ? "Signed in as " + html(state.officer.display_name) + "." : "Manage YAPAC records and access.");
+  const heading = title(headingText, description);
+  if (!state.officer) return heading + panel("Admin access required", "An admin account can open the Admin Desk.", linkTo("account", "Back to your account"));
+
+  const tabs = Object.entries(adminTabs).map(([key, label]) =>
+    `<a href="#officer/${key}" class="tab"${key === sectionName ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+  const add = {
+    applications: action(icon("upload") + " Upload accounts CSV", "upload-accounts", "primary"),
+    attendance: action(icon("upload") + " Upload attendance CSV", "upload-attendance", "primary"),
+    events: action("New event", "new-record", "primary"),
+    announcements: action("New announcement", "new-record") + action("New meeting notice", "new-meeting") + action("Upload minutes", "new-minutes", "primary"),
+    approvals: "",
+  }[sectionName];
+  const search = sectionName === "applications" ? `<label class="filter-search">${icon("search")}
+    <input type="search" id="account-search" value="${html(state.accountSearch)}" placeholder="Search accounts" aria-label="Search accounts">
+  </label>` : sectionName === "attendance" && attendanceView.byPerson ? `<label class="filter-search">${icon("search")}
+    <input type="search" id="attendance-search" value="${html(state.attendanceSearch)}" placeholder="Find a member" aria-label="Search member attendance">
+  </label>` : "";
+
+  return heading + `<div class="admin-tools">
+    <nav class="tab-list" aria-label="Admin sections">${tabs}</nav>
+  </div><section class="section-panel">
+    <div class="admin-tools">${search}<div class="button-row">${action("Refresh", "refresh-officer")}${add}</div></div>
+    ${sectionName === "attendance" ? `<nav class="tab-list attendance-tabs" aria-label="Attendance view">
+      <a class="tab" href="#officer/attendance"${!attendanceView.byPerson ? ' aria-current="page"' : ""}>By meeting or event</a>
+      <a class="tab" href="#officer/attendance/people"${attendanceView.byPerson ? ' aria-current="page"' : ""}>By person</a>
+    </nav>` : ""}
+    <div id="officer-results">${officerResults(state, sectionName, attendanceView)}</div>
+  </section>`;
+}
+
+export function officerResults(state, sectionName, attendanceView = {}) {
+  if (state.officerError[sectionName]) return empty("The list could not be loaded. Use Refresh to try again.");
+  const records = state.officerData[sectionName];
+  if (!records) return '<p class="meta" role="status">Loading records…</p>';
+  if (sectionName === "attendance") {
+    return attendanceView.byPerson ? attendanceDirectory(state, records)
+      : activityAttendance(state.attendanceActivities, attendanceView.activity, attendanceView.roster);
+  }
+  if (!records.length) {
+    const message = { approvals: "There are no pending requests.", applications: "There are no member accounts.", attendance: "There are no attendance uploads." };
+    return empty(message[sectionName] ?? "There are no records yet.");
+  }
+  if (sectionName === "applications" || sectionName === "approvals") {
+    const query = state.accountSearch.toLowerCase().trim();
+    const approvedView = sectionName === "approvals";
+    const visible = approvedView ? records : records.filter((record) =>
+      [record.full_name, record.email, record.member_code, record.committee, record.program].some((value) => String(value ?? "").toLowerCase().includes(query)));
+    if (!visible.length) return empty("No accounts match your search.");
+    const choices = approvedView ? { pending: "Choose decision", approved: "Approve", declined: "Decline" } : accountStatuses;
+    return `<div class="admin-list">${visible.map((record) => `
+      <article class="admin-row">
+        <div class="row-content"><h3>${html(record.full_name)}</h3>
+          <p class="meta">${[record.email, record.member_code, record.committee || record.program].filter(Boolean).map(html).join(" · ")}</p>
+          <p class="meta">${approvedView ? "Requested: " + html(record.requested_position || memberRoles[record.requested_role] || "Member") : html(roleLabel(record))}</p>
+          ${record.message ? `<p class="application-note">${html(record.message)}</p>` : ""}
+        </div>
+        <span class="status-label ${html(record.status)}">${html(accountStatuses[record.status])}</span>
+        <form class="application-controls" data-form="review" data-section="${sectionName}" data-id="${html(record.user_id)}">
+          <div class="form-grid">
+            <label class="field">Decision<select name="status" aria-label="Status for ${html(record.full_name)}">${options(choices, record.status)}</select></label>
+            ${roleFields("member_role", "member_position", memberRoles,
+              approvedView ? record.requested_role : record.member_role,
+              approvedView ? record.requested_position : record.member_position, "Assigned role")}
+          </div>
+          ${submit("Save", "outline")}
+        </form>
+      </article>`).join("")}</div>`;
+  }
+  return `<div class="admin-list">${records.map((record) => `
+    <article class="admin-row">
+      <div class="row-content"><h3>${html(record.title)}</h3>
+        <p class="meta">${record.category ? html(disciplines[record.category]) + " · " + dateTime(record.starts_at) : html(noticeKinds[record.kind])}</p></div>
+      <div class="button-row">
+      <span class="status-label${record.is_published ? " live" : ""}">${record.is_published ? "Published" : "Draft"}${record.audience === "selected" ? " · Selected" : ""}</span>
+      ${record.category || record.kind === "meeting" ? activityBadge(record.activity_status) + activityChangeButton(record.category ? "event" : "meeting", record.id) : ""}
+      <button type="button" class="button button-outline" data-action="edit-record" data-id="${html(record.id)}">Edit</button>
+    </div></article>`).join("")}</div>`;
+}
+
+function activityOptions(activities, current = "", onlyOpen = false) {
+  return [["meeting", "Meeting notices"], ["event", "Events"]].map(([kind, label]) => {
+    const options = activities.filter((activity) => activity.kind === kind).map((activity) => {
+      const key = activityKey(activity);
+      const status = activityStatuses[activity.activity_status];
+      const available = !onlyOpen || attendanceIsOpen(activity.activity_status);
+      return `<option value="${html(key)}"${key === current ? " selected" : ""}${available ? "" : " disabled"}>
+        ${html(activity.title)} · ${dateTime(activity.starts_at)} · ${html(status)}
+      </option>`;
+    }).join("");
+    return options ? `<optgroup label="${label}">${options}</optgroup>` : "";
+  }).join("");
+}
+
+function attendancePicker(activities) {
+  return `<label class="field">Meeting or event
+    <select name="activity" required>
+      <option value="">Choose a meeting or event</option>${activityOptions(activities, "", true)}
+    </select>
+  </label>`;
+}
+
+function activityAttendance(activities, activity, roster) {
+  if (!activities?.length) return empty("Publish a meeting notice or event to open its attendance roster.");
+  const picker = `<label class="field activity-picker">Meeting or event
+    <select id="attendance-activity">${activityOptions(activities, activity ? activityKey(activity) : "")}</select>
+  </label>`;
+  if (!activity) return picker + empty("Choose a published meeting or event.");
+  const open = attendanceIsOpen(activity.activity_status);
+  const heading = `<div class="activity-heading">
+    <div><h2>${html(activity.title)}</h2><p class="meta">${dateTime(activity.starts_at)} PHT</p></div>
+    <div class="button-row">${activityBadge(activity.activity_status)}${activityChangeButton(activity.kind, activity.id)}</div>
+  </div>`;
+  if (!roster) return picker + heading + '<p role="status" class="meta">Loading attendance roster…</p>';
+  if (roster.error) return picker + heading + empty("Could not load this roster. Use Refresh to try again.");
+  if (!roster.people.length) return picker + heading + empty(open ? "There are no approved invitees for this activity." : "No attendance was posted for this activity.");
+  const statuses = { unmarked: "Unmarked", ...attendanceStatuses };
+  const rows = roster.people.map((person) => `<tr data-attendance-person="${html(person.email)}">
+    <td><strong>${html(person.full_name)}</strong><div class="meta">${html(person.member_role)}</div></td>
+    <td>${open ? `<select name="roster_status" aria-label="Attendance for ${html(person.full_name)}">${options(statuses, person.status)}</select>`
+      : `<span class="status-label ${html(person.status)}">${html(statuses[person.status])}</span>`}</td>
+    <td>${open ? `<input name="roster_remarks" aria-label="Remarks for ${html(person.full_name)}" maxlength="200"
+      value="${html(person.remarks)}" placeholder="Optional">` : html(person.remarks || "—")}</td>
+  </tr>`).join("");
+  const table = `<div class="table-wrap" tabindex="0" aria-label="Activity attendance roster">
+    <table class="attendance-table attendance-roster"><thead><tr><th scope="col">Person</th>
+      <th scope="col">Attendance</th><th scope="col">Remarks</th></tr></thead><tbody>${rows}</tbody></table>
+  </div>`;
+  const future = asLocalInput(activity.starts_at).slice(0, 10) > asLocalInput(new Date().toISOString()).slice(0, 10);
+  return picker + heading + (open ? `<form data-form="activity-attendance" data-activity="${html(activityKey(activity))}">
+    ${table}${feedback}
+    <div class="activity-footer">
+      <p class="form-note">${future ? "Finalization opens on the scheduled date (PHT)." : "Finalize to post attendance and mark this activity Completed."}</p>
+      <div class="button-row"><button type="submit" name="mode" value="draft" class="button button-outline">Save draft</button>
+        <button type="submit" name="mode" value="finalize" class="button button-primary"${future ? " disabled" : ""}>Finalize attendance</button></div>
+    </div>
+  </form>` : table);
+}
+
+export function activityStatusForm(activity) {
+  const choices = { planned: "Planned", ongoing: "Ongoing", cancelled: "Cancelled" };
+  const attendanceLink = activity.is_published === false ? "" :
+    `<div class="button-row"><a href="#officer/attendance/${html(activityKey(activity))}">Open attendance</a></div>`;
+  return `<form data-form="activity-status">
+    <p>${html(activity.title)} · ${dateTime(activity.starts_at)}</p>
+    <div>${activityBadge(activity.activity_status)}</div>
+    ${select("New status", "activity_status", choices, choices[activity.activity_status] ? activity.activity_status : "ongoing")}
+    <p class="form-note">Use Finalize attendance to mark the activity Completed.</p>
+    ${attendanceLink}
+    ${feedback}<div>${submit("Save status")}</div>
+  </form>`;
+}
+
+function attendanceDirectory(state, uploads) {
+  const keyword = state.attendanceSearch.trim().toLowerCase();
+  const list = (state.attendanceDirectory ?? []).filter((person) =>
+    [person.full_name, person.email, person.program].some((value) => String(value ?? "").toLowerCase().includes(keyword)));
+  const cards = list.map((person) => `<a class="person-card" href="#officer/attendance/${encodeURIComponent(person.user_id)}">
+    ${personBadge(person.full_name)}
+    <div><h3>${html(person.full_name)}</h3><p class="meta">${html(person.program ?? person.member_role)}</p></div>
+  </a>`).join("");
+  const activityList = uploads.map((upload) => `<li>${html(upload.title)} · ${day(upload.attendance_date + "T00:00:00+08:00")}</li>`).join("");
+  return (cards ? `<div class="person-grid">${cards}</div>` : empty("No members match this view."))
+    + (activityList ? `<details class="attendance-uploads"><summary>Recorded activities</summary><ul>${activityList}</ul></details>` : "");
+}
+
+function options(values, selected = "") {
+  return Object.entries(values).map(([key, name]) =>
+    `<option value="${html(key)}"${key === selected ? " selected" : ""}>${html(name)}</option>`).join("");
+}
+
+function field(label, name, attributes, value = "") {
+  return `<label class="field">${label}<input name="${name}" ${attributes} value="${html(value)}"></label>`;
+}
+
+function select(label, name, values, selected = "", includePlaceholder = false) {
+  const prefix = includePlaceholder ? '<option value="">Choose one</option>' : "";
+  return `<label class="field">${label}<select name="${name}" required>${prefix}${options(values, selected)}</select></label>`;
+}
+
+function roleLabel(application) {
+  return application?.member_position || memberRoles[application?.member_role] || "Member";
+}
+
+function roleFields(roleName, positionName, choices, role = "member", position = "", label = "Requested role") {
+  const officer = role === "org_officer";
+  const positions = Object.fromEntries(officerPositions.map((name) => [name, name]));
+  if (position && !Object.hasOwn(positions, position)) positions[position] = position;
+  return `<label class="field">${label}
+    <select name="${roleName}" data-role-select required>${options(choices, role)}</select>
+  </label>
+  <label class="field" data-position-field${officer ? "" : " hidden"}>Officer position
+    <select name="${positionName}"${officer ? " required" : " disabled"}><option value="">Choose a position</option>
+      ${options(positions, position ?? "")}
+    </select>
+  </label>`;
+}
+
+function profileFields() {
+  return `${field("Full name", "full_name", 'autocomplete="name" maxlength="100" required')}
+    ${field("Student ID / Member code", "member_code", 'maxlength="40" required')}
+    ${field("Committee / section", "committee", 'maxlength="80"')}
+    ${roleFields("requested_role", "requested_position", { member: "Member", org_officer: "Organization Officer" })}`;
+}
+
+export function submit(label, style = "primary") {
+  return `<button type="submit" class="button button-${style}">${label}</button>`;
+}
+
+export function authForm(type, note) {
+  const email = field("Email address", "email", 'type="email" autocomplete="email" maxlength="254" required');
+  const password = (newPassword) => field(newPassword ? "New password" : "Password", "password",
+    `type="password" autocomplete="${newPassword ? "new-password" : "current-password"}" maxlength="128" ${newPassword ? 'minlength="8"' : ""} required`);
+  if (type === "signup") return `<form data-form="signup" id="signup-form" method="post">
+    ${profileFields()}${email}
+    ${field("Create password", "password", 'type="password" minlength="12" maxlength="72" autocomplete="new-password" required')}
+    ${field("Confirm password", "confirm", 'type="password" minlength="12" maxlength="72" autocomplete="new-password" required')}
+    <p class="form-note">Use at least 12 characters. An admin reviews your request and assigns your final role.</p>
+    ${feedback}${submit("Create account and request approval")}</form>`;
+  if (type === "reset") return `<form data-form="reset">${email}${feedback}<div>${submit("Send reset link")}</div></form>`;
+  if (type === "password") return `<form data-form="password">${note ? `<p>${html(note)}</p>` : ""}
+    ${password(true)}<p class="form-note">Use at least 8 characters.</p>${feedback}<div>${submit("Save password")}</div></form>`;
+
+}
+
+export function recordEditor(sectionName, record = {}, people = [], recipients = []) {
+  const events = sectionName === "events";
+  const venue = field("Venue", "venue", "maxlength=160" + (events ? " required" : ""), record.venue);
+  const bodyField = events ? "description" : "body";
+  const extra = events
+    ? `${select("Arts discipline", "category", disciplines, record.category ?? "", true)}
+      <div class="form-grid">${field("Starts (PHT)", "starts_at", 'type="datetime-local" required', asLocalInput(record.starts_at))}
+        ${field("Ends (PHT)", "ends_at", 'type="datetime-local"', asLocalInput(record.ends_at))}</div>${venue}`
+    : `${select("Announcement type", "kind", noticeKinds, record.kind ?? "update")}
+      <div id="meeting-fields" class="stack" hidden>
+        <div class="form-grid"><div id="notice-number-field">${field("Notice number", "notice_no", "maxlength=40", record.notice_no)}</div>
+          ${field("Meeting date and time (PHT)", "meeting_at", 'type="datetime-local"', asLocalInput(record.meeting_at))}</div>${venue}
+        <label class="field"><span id="attachment-label">Attachment</span>
+          <input type="file" name="notice_document" accept=".pdf,application/pdf" aria-describedby="attachment-help">
+          <span class="form-note" id="attachment-help"></span>
+        </label>${record.attachment_path ? '<p class="form-note">A file is attached. Choose another file to replace it.</p>' : ""}
+      </div>
+      <fieldset class="recipient-settings" id="recipient-settings" hidden>
+        <legend>Recipients</legend>
+        ${select("Send to", "audience", { all: "All approved members", selected: "Selected people" }, record.audience ?? "all")}
+        <div id="recipient-picker" class="stack" hidden>
+          ${field("Find a person", "recipient_search", 'type="search" autocomplete="off"')}
+          <p class="meta" id="recipient-count" role="status"></p>
+          <div class="recipient-list">
+            ${people.map((person) => `<label class="recipient-option" data-recipient-option>
+              <input name="recipients" type="checkbox" value="${html(person.user_id)}"${recipients.includes(person.user_id) ? " checked" : ""}>
+              <span><strong>${html(person.full_name)}</strong><small>${html(person.email)}</small></span>
+            </label>`).join("") || empty("No approved accounts are available.")}
+          </div>
+        </div>
+      </fieldset>`;
+  return `<form data-form="record">
+    ${field("Title", "title", "maxlength=120 required", record.title)}
+    ${extra}
+    <label class="field">${events ? "Description" : "Announcement text"}<textarea name="${bodyField}" maxlength="4000"${events ? " required" : ""}>${html(record[bodyField])}</textarea></label>
+    <label><input type="checkbox" name="published"${record.is_published ? " checked" : ""}> Published</label>
+    ${feedback}<div>${submit("Save " + (events ? "event" : "announcement"))}</div>
+  </form>`;
+}
+
+export function uploadForm() {
+  return `<form data-form="upload-accounts">
+    <p>Upload up to 20 accounts. Invitations go to the listed email addresses. Each invited account starts pending approval.</p>
+    <a href="./assets/accounts-template.csv" download>Download CSV template</a>
+    <label class="field">Accounts CSV<input type="file" name="accounts_csv" accept=".csv,text/csv" required></label>
+    <p class="form-note">For discipline, use dance, music, theater, or culture.</p>
+    <div id="upload-preview"></div>${feedback}
+    <div><button type="submit" class="button button-primary" disabled>Send invitations</button></div>
+  </form>`;
+}
+
+export function attendanceUploadForm(activities) {
+  if (!activities.some((activity) => attendanceIsOpen(activity.activity_status))) {
+    return empty("Publish a Planned or Ongoing meeting notice or event to upload attendance.");
+  }
+  return `<form data-form="upload-attendance">
+    ${attendancePicker(activities)}
+    <a href="./assets/attendance-template.csv" download>Download attendance CSV template</a>
+    <label class="field">Attendance CSV<input type="file" name="attendance_csv" accept=".csv,text/csv" required></label>
+    <p class="form-note">Use Present, Late, Absent, or Excused. Uploads post the listed records and notify those members on enabled devices.</p>
+    <div id="upload-preview"></div>${feedback}
+    <div><button type="submit" class="button button-primary" disabled>Upload and notify</button></div>
+  </form>`;
+}
+
+export function attendanceEntryForm(person, activities) {
+  if (!activities.some((activity) => attendanceIsOpen(activity.activity_status))) {
+    return empty("There are no open meeting notices or events for this member.");
+  }
+  return `<form data-form="post-member-attendance">
+    <p>${html(person.full_name)} · ${html(person.email)}</p>
+    ${attendancePicker(activities)}
+    ${select("Status", "attendance_status", attendanceStatuses, "", true)}
+    ${field("Remarks", "remarks", 'maxlength="200"')}
+    ${feedback}<div>${submit("Save and notify")}</div>
+  </form>`;
+}
