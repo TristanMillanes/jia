@@ -1,0 +1,13 @@
+{
+  "name": "yapac-member-portal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "YAPAC Member Portal static web application",
+  "scripts": {
+    "start": "node server.cjs",
+    "build": "node --input-type=module --check < dist/app.js && node --input-type=module --check < dist/backend.js && node --input-type=module --check < dist/views.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
