@@ -300,14 +300,14 @@ function attendanceHistory(entries, error) {
     const label = attendanceStatuses[record.status];
     const date = session?.attendance_date ? day(session.attendance_date + "T00:00:00+08:00") : "";
     const type = session?.meeting_id ? "Meeting" : session?.event_id ? "Event" : "";
-    return `<tr><td><strong>${html(session?.title ?? "Meeting or activity")}</strong>
+    return `<tr><td data-label="Activity"><strong>${html(session?.title ?? "Meeting or activity")}</strong>
       ${type ? `<div class="meta">${type}</div>` : ""}</td>
-      <td>${date}</td><td><span class="status-label ${html(record.status)}">${html(label)}</span></td>
-      <td>${record.remarks ? html(record.remarks) : "—"}</td></tr>`;
+      <td data-label="Date">${date}</td><td data-label="Status"><span class="status-label ${html(record.status)}">${html(label)}</span></td>
+      <td data-label="Remarks">${record.remarks ? html(record.remarks) : "—"}</td></tr>`;
   }).join("");
   return `<div class="attendance-metrics">${counts}</div>
     <div class="table-wrap" tabindex="0" aria-label="Attendance history">
-      <table class="attendance-table"><thead><tr><th scope="col">Activity</th><th scope="col">Date</th>
+      <table class="attendance-table attendance-history"><thead><tr><th scope="col">Activity</th><th scope="col">Date</th>
         <th scope="col">Status</th><th scope="col">Remarks</th></tr></thead><tbody>${records}</tbody></table>
     </div>`;
 }
@@ -445,10 +445,10 @@ function activityAttendance(activities, activity, roster) {
   if (!roster.people.length) return picker + heading + empty(open ? "There are no approved invitees for this activity." : "No attendance was posted for this activity.");
   const statuses = { unmarked: "Unmarked", ...attendanceStatuses };
   const rows = roster.people.map((person) => `<tr data-attendance-person="${html(person.email)}">
-    <td><strong>${html(person.full_name)}</strong><div class="meta">${html(person.member_role)}</div></td>
-    <td>${open ? `<select name="roster_status" aria-label="Attendance for ${html(person.full_name)}">${options(statuses, person.status)}</select>`
+    <td data-label="Person"><strong>${html(person.full_name)}</strong><div class="meta">${html(person.member_role)}</div></td>
+    <td data-label="Attendance">${open ? `<select name="roster_status" aria-label="Attendance for ${html(person.full_name)}">${options(statuses, person.status)}</select>`
       : `<span class="status-label ${html(person.status)}">${html(statuses[person.status])}</span>`}</td>
-    <td>${open ? `<input name="roster_remarks" aria-label="Remarks for ${html(person.full_name)}" maxlength="200"
+    <td data-label="Remarks">${open ? `<input name="roster_remarks" aria-label="Remarks for ${html(person.full_name)}" maxlength="200"
       value="${html(person.remarks)}" placeholder="Optional">` : html(person.remarks || "—")}</td>
   </tr>`).join("");
   const table = `<div class="table-wrap" tabindex="0" aria-label="Activity attendance roster">

@@ -136,14 +136,15 @@
   </main>
 
   <nav class="mobile-bottom" id="mobile-bottom" aria-label="Quick navigation" hidden>
-    <a href="#home" data-nav="home"><svg class="icon"><use href="#i-dashboard"/></svg><span>Home</span></a>
-    <a href="#attendance" data-nav="attendance"><svg class="icon"><use href="#i-attendance"/></svg><span>Attendance</span></a>
-    <a href="#events" data-nav="events"><svg class="icon"><use href="#i-calendar"/></svg><span>Events</span></a>
-    <a href="#organization" data-nav="organization"><svg class="icon" aria-hidden="true"><use href="#i-accounts"/></svg>Organization Chart</a>
-        <a href="#chat" data-nav="chat"><svg class="icon"><use href="#i-chat"/></svg><span>Chat</span></a>
-    <a href="#organization" data-nav="organization"><svg class="icon"><use href="#i-accounts"/></svg><span>Officers</span></a>
-    <a href="#account" data-nav="account"><svg class="icon"><use href="#i-user"/></svg><span>Account</span></a>
+    <a href="#home" data-nav="home"><svg class="icon" aria-hidden="true"><use href="#i-dashboard"/></svg><span class="mobile-nav-label">Home</span></a>
+    <a href="#attendance" data-nav="attendance" aria-label="My Attendance"><svg class="icon" aria-hidden="true"><use href="#i-attendance"/></svg><span class="mobile-nav-label">Attendance</span></a>
+    <a href="#events" data-nav="events"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg><span class="mobile-nav-label">Events</span></a>
+    <a href="#organization" data-nav="organization"><svg class="icon" aria-hidden="true"><use href="#i-accounts"/></svg><span class="mobile-nav-label">Officers</span></a>
+    <a href="#account" data-nav="account"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span class="mobile-nav-label">Account</span></a>
   </nav>
+  <a class="mobile-chat-fab" id="mobile-chat-fab" href="#chat" data-nav="chat" aria-label="Open chat" title="Open chat" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>
+  </a>
   <footer class="site-footer" id="app-footer" hidden>
     <div class="wrap footer-inner">
       <div>

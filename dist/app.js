@@ -129,6 +129,7 @@ function renderPage(focus = false) {
   document.getElementById("app-header").hidden = !allowed;
   document.getElementById("app-footer").hidden = !allowed;
   document.getElementById("mobile-bottom").hidden = !allowed;
+  document.getElementById("mobile-chat-fab").hidden = !allowed || route.name === "chat";
   document.getElementById("signin-brand").hidden = allowed;
   gate.hidden = allowed;
   appView.hidden = !allowed;
@@ -729,6 +730,7 @@ function paintNotificationBadges() {
     badge.textContent = count > 99 ? "99+" : String(count);
     badge.setAttribute("aria-label", count + " unread");
     if (node.classList.contains("notification-button")) node.setAttribute("aria-label", count ? "Notifications, " + count + " unread" : "Notifications");
+    if (node.id === "mobile-chat-fab") node.setAttribute("aria-label", count ? "Open chat, " + count + " unread" : "Open chat");
   });
 }
 
