@@ -28,7 +28,6 @@ const table = {
   announcements: "yapac_announcements",
   applications: "yapac_applications",
   officers: "yapac_officers",
-  chat: "yapac_chat_messages",
   push: "yapac_push_subscriptions",
   attendance: "yapac_attendance_sessions",
   attendanceRecords: "yapac_attendance_records",
@@ -192,44 +191,27 @@ export async function reviewApplication(application, status, role, position) {
 }
 
 async function accountAdmin(body) {
-  const { data, error } = await client.functions.invoke("invite-accounts", { body });
+  const session = await checked(client.auth.getSession());
+  if (!session?.session?.access_token) throw new Error("Your admin session has expired. Sign in again.");
+  const { data, error } = await client.functions.invoke("invite-accounts", {body,headers:{Authorization:"Bearer " + session.session.access_token}});
   if (error) {
     if (error.context instanceof Response) {
       const failure = await error.context.json().catch(() => null);
       if (failure?.error) throw new Error(failure.error);
     }
+    if (error.name === "FunctionsFetchError") throw new Error("Account server is unreachable. Ask the admin to check invite-accounts deployment and YAPAC_SITE_URL.");
     throw error;
   }
   return data;
 }
-
 export async function createAccounts(accounts) {
   return (await accountAdmin({ accounts })).results;
 }
 
 export async function adminResetPassword(user_id) {
-  return (await accountAdmin({ action: "reset", user_id })).result;
-}
-
-export const CHAT_PAGE_SIZE = 60;
-
-export function chatHistory(room, before) {
-  let query = client.from(table.chat).select("id,room,sender_id,sender_name,body,created_at")
-    .eq("room", room).order("id", { ascending: false }).limit(CHAT_PAGE_SIZE);
-  if (before !== undefined) query = query.lt("id", before);
-  return checked(query);
-}
-
-export function postMessage(room, body) {
-  return checked(client.from(table.chat).insert({ room, body }).select().single());
-}
-
-export function listenForChat(room, onMessage, onStatus) {
-  const channel = client.channel("yapac-chat:" + room + ":" + crypto.randomUUID())
-    .on("postgres_changes", { event: "INSERT", schema: "public", table: table.chat, filter: "room=eq." + room },
-      (event) => onMessage(event.new))
-    .subscribe(onStatus);
-  return () => { void client.removeChannel(channel); };
+  const result = (await accountAdmin({action:"reset",user_id}))?.result;
+  if(result?.status!=="reset"||!result.password)throw new Error("The server did not confirm the password reset.");
+  return result;
 }
 
 export function supportsPush() {
@@ -261,61 +243,97 @@ function vapidBytes() {
     (character) => character.charCodeAt(0));
 }
 
+const pushPreferenceKey = "yapac-push:" + config.supabaseUrl;
+function preference() { try { return localStorage.getItem(pushPreferenceKey); } catch { return null; } }
+function rememberPreference(userId) { try { if(userId) localStorage.setItem(pushPreferenceKey,userId); else localStorage.removeItem(pushPreferenceKey); } catch {} }
+function matchingKey(subscription) {
+  const key=subscription?.options?.applicationServerKey;
+  if(!key)return true;
+  const actual=new Uint8Array(key),expected=vapidBytes();
+  return actual.length===expected.length && actual.every((byte,i)=>byte===expected[i]);
+}
+async function registerSubscription(subscription) {
+  const serialized=subscription.toJSON();
+  await checked(client.from(table.push).upsert({
+    endpoint:subscription.endpoint,p256dh:normalizeKey(serialized.keys.p256dh),
+    auth_secret:normalizeKey(serialized.keys.auth),
+  },{onConflict:"endpoint"}));
+}
 export async function localPushStatus() {
-  const registration = await activeWorker();
-  const subscription = await registration.pushManager.getSubscription();
-  if (!subscription) return { local: false, registered: false };
-  const row = await checked(client.from(table.push).select("endpoint").eq("endpoint", subscription.endpoint).maybeSingle());
-  return { local: true, registered: Boolean(row) };
+  const registration=await activeWorker();
+  const subscription=await registration.pushManager.getSubscription();
+  if(!subscription)return {local:false,registered:false};
+  const row=await checked(client.from(table.push).select("endpoint").eq("endpoint",subscription.endpoint).maybeSingle());
+  return {local:true,registered:Boolean(row)&&matchingKey(subscription),endpoint:subscription.endpoint};
 }
-
-export async function enableDeviceNotifications() {
-  // Ask synchronously from the click before waiting on network or worker readiness.
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") throw new Error(
-    permission === "denied" ? "Allow notifications in your device or browser settings first." : "Notification permission is still off."
-  );
-
-  const registration = await activeWorker();
-  const manager = registration.pushManager;
-  const key = vapidBytes();
-  let subscription = await manager.getSubscription();
-  if (subscription) {
-    const currentKey = new Uint8Array(subscription.options.applicationServerKey ?? []);
-    if (currentKey.length !== key.length || currentKey.some((byte, index) => byte !== key[index])) {
-      await disableDeviceNotifications();
-      subscription = null;
+export async function enableDeviceNotifications(userId,renew=false) {
+  const permission=await Notification.requestPermission();
+  if(permission!=="granted")throw new Error("Allow notifications in your device or browser settings first.");
+  const registration=await activeWorker(),manager=registration.pushManager;
+  let subscription=await manager.getSubscription();
+  if(subscription && (renew||!matchingKey(subscription)||(preference()&&preference()!==userId))){
+    await disableDeviceNotifications();subscription=null;
+  }
+  if(!subscription)subscription=await manager.subscribe({userVisibleOnly:true,applicationServerKey:vapidBytes()});
+  try { await registerSubscription(subscription); }
+  catch(error){
+    if(!["42501","23505"].includes(error?.code))throw error;
+    await subscription.unsubscribe();
+    subscription=await manager.subscribe({userVisibleOnly:true,applicationServerKey:vapidBytes()});
+    await registerSubscription(subscription);
+  }
+  rememberPreference(userId);
+  if(renew)await checked(client.rpc("yapac_catch_up_push",{device_endpoint:subscription.endpoint})).catch(()=>{});
+}
+export async function repairDeviceNotifications(userId) {
+  if(!pushConfigured||!supportsPush())return {status:"unsupported"};
+  if(Notification.permission==="denied")return {status:"blocked"};
+  if(Notification.permission!=="granted")return {status:"off"};
+  if(navigator.onLine===false)return {status:"offline"};
+  const registration=await activeWorker(),selected=preference();
+  let subscription=await registration.pushManager.getSubscription();
+  if(selected && selected!==userId)return {status:"off"};
+  if(subscription&&!matchingKey(subscription))return {status:"repair"};
+  let restored=false;
+  if(!subscription&&selected===userId){
+    try {subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:vapidBytes()});}
+    catch{return {status:"repair"};}
+    restored=true;
+  }
+  if(!subscription)return {status:"off"};
+  const row=await checked(client.from(table.push).select("endpoint").eq("endpoint",subscription.endpoint).maybeSingle());
+  if(!row&&selected!==userId)return {status:"repair"};
+  if(!row){
+    if(!restored){
+      // A provider may have expired the old endpoint even if the browser still holds it.
+      await subscription.unsubscribe();
+      try{subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:vapidBytes()});}
+      catch{return {status:"repair"};}
     }
+    await registerSubscription(subscription);
+    await checked(client.rpc("yapac_catch_up_push",{device_endpoint:subscription.endpoint})).catch(()=>{});
   }
-
-  let created = false;
-  if (!subscription) {
-    subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-    created = true;
-  }
-  const serialized = subscription.toJSON();
-  try {
-    await checked(client.from(table.push).upsert({
-      endpoint: subscription.endpoint,
-      p256dh: normalizeKey(serialized.keys.p256dh),
-      auth_secret: normalizeKey(serialized.keys.auth),
-    }, { onConflict: "endpoint" }));
-  } catch (error) {
-    if (created) await subscription.unsubscribe().catch(() => {});
-    throw error;
-  }
+  rememberPreference(userId);
+  return {status:"active",endpoint:subscription.endpoint};
 }
-
 export async function disableDeviceNotifications() {
-  const registration = await navigator.serviceWorker.getRegistration();
-  const subscription = await registration?.pushManager?.getSubscription();
-  if (!subscription) return;
+  rememberPreference(null);
+  const registration=await navigator.serviceWorker.getRegistration();
+  const subscription=await registration?.pushManager?.getSubscription();
+  if(!subscription)return;
   await subscription.unsubscribe();
-  try {
-    await checked(client.from(table.push).delete().eq("endpoint", subscription.endpoint));
-  } catch {
-    // A deactivated endpoint is removed from Supabase when the push service reports it as gone.
-  }
+  try {await checked(client.from(table.push).delete().eq("endpoint",subscription.endpoint));}catch{}
+}
+export async function requestPushTest() {
+  const current=await localPushStatus();
+  if(!current.registered)throw new Error("Enable or repair phone notifications first.");
+  return checked(client.rpc("yapac_test_push",{device_endpoint:current.endpoint}));
+}
+export function pushTestStatus(endpoint) {
+  return checked(client.rpc("yapac_push_test_status",{device_endpoint:endpoint}));
+}
+export function sendReminder(request_key,headline,message) {
+  return checked(client.rpc("yapac_send_reminder",{request_key,headline,message}));
 }
 
 // Durable notifications are independent of browser push permission.

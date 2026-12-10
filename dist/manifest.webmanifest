@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Youth Alliance for Performing Arts and Culture",
   "short_name": "YAPAC",
-  "description": "The campus hub for YAPAC events, announcements, and member chat.",
+  "description": "The campus hub for YAPAC events, announcements, and member reminders and phone notifications.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

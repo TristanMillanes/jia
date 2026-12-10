@@ -28,12 +28,12 @@ assert.match(views.organizationPage({...state,organization:{error:true}}),/Unabl
 assert.equal(notificationCount({"chat-general":2,"chat-rehearsals":3}, "chat"),5);
 assert.equal(notificationCount({approvals:4},"admin-approvals"),4);
 assert.equal(notificationCount({minutes:1,meetings:2,announcements:3},"admin-notices"),6);
-assert.equal(safeNotificationRoute("chat/rehearsals"),"chat/rehearsals");
+assert.equal(safeNotificationRoute("chat/rehearsals"),"home");
 assert.equal(safeNotificationRoute("https://evil.example"),"home");
-const inbox = views.notificationCenter({counts:{"chat-general":3},items:[{id:6,module:"chat-general",route:"chat/general",title:"<script>",body:"New chat message",created_at:"2026-12-05T00:00:00Z",read_at:null}]});
-assert.match(inbox,/3 unread notifications/);assert.match(inbox,/Mark all as read/);assert.match(inbox,/href="#chat\/general"/);
+const inbox = views.notificationCenter({counts:{"announcements":3,"chat-general":5},items:[{id:6,module:"announcements",route:"announcements",title:"<script>",body:"New update",created_at:"2026-12-05T00:00:00Z",read_at:null}]});
+assert.match(inbox,/3 unread notifications/);assert.match(inbox,/Mark all as read/);assert.match(inbox,/href="#announcements"/);
 assert.match(inbox,/&lt;script&gt;/);assert.doesNotMatch(inbox,/<script>/);
-assert.match(views.chatPage(state,"general"),/data-notification-key="chat-rehearsals"/);
+assert.equal(views.chatPage,undefined);
 const notice={id:"44444444-4444-4444-8444-444444444444",kind:"meeting",title:"Meeting",body:"Agenda",attachment_path:"a.pdf",activity_status:"planned",meeting_at:"2026-12-05T10:00:00Z",published_at:"2026-12-05T00:00:00Z"};
 assert.match(views.detail("notice",notice,false),/View notice PDF/);
 assert.match(views.detail("notice",notice,false),/data-action="view-notice-document"/);
@@ -53,7 +53,7 @@ const self={
   addEventListener:(event,handler)=>handlers[event]=handler,
 };
 vm.runInNewContext(read("dist/sw.js"),{self,URL,Set,encodeURIComponent});
-for(const [route, expected] of [["chat/general","#chat/general"],["chat/rehearsals","#chat/rehearsals"],["officer/approvals","#officer/approvals"],["organization","#organization"],["https://evil.example","#home"]]){
+for(const [route, expected] of [["chat/general","#home"],["announcements/minutes","#announcements/minutes"],["officer/approvals","#officer/approvals"],["organization","#organization"],["https://evil.example","#home"]]){
   let task;
   handlers.push({data:{json:()=>({type:"inbox",title:"New update",route})},waitUntil:p=>{task=p;}});
   await task;

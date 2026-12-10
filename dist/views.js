@@ -1,7 +1,7 @@
 import {
   accountStatuses, activityKey, activityStatuses, asLocalInput, attendanceIsOpen, attendanceStatuses,
   clock, dateTime, day, disciplines, escapeHTML as html,
-  formatManila, memberRoles, noticeKinds, officerPositions, rooms, notificationModules, notificationIcons, safeNotificationRoute,
+  formatManila, memberRoles, noticeKinds, officerPositions, notificationModules, notificationIcons, safeNotificationRoute,
 } from "./content.js";
 
 export const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -73,7 +73,7 @@ export function home(state) {
     ["notice", "Meeting notices", meetings.length, "announcements/meeting"],
     ["bell", "Published updates", state.content.announcements.length, "announcements"],
   ];
-  return `<section class="dashboard-intro">
+  return `<div class="workspace-intro"><div><span class="section-tag">MEMBER DASHBOARD</span><p>Southern Luzon State University · Lucena Campus</p></div><span class="workspace-date">${html(formatManila(new Date(),{weekday:"short",month:"short",day:"numeric",year:"numeric"}))}</span></div><section class="dashboard-intro">
     <div class="hero-content"><p class="hero-kicker"><span></span> YAPAC MEMBER WORKSPACE</p>
       <h1>Hello, ${html(firstName)}!</h1>
       <p>Your stage, your community. Stay on top of campus activities and connect with YAPAC.</p>
@@ -83,7 +83,16 @@ export function home(state) {
     <div class="hero-art" aria-hidden="true"><span class="hero-orbit orbit-one"></span><span class="hero-orbit orbit-two"></span><img src="./assets/yapac-seal.png" alt=""></div>
   </section>
   <div class="dashboard-metrics">${metrics.map(([symbol, label, count, link]) => `<a href="#${link}" class="metric-card"><span class="metric-symbol">${icon(symbol)}</span><div><p>${label}</p><strong>${count}</strong></div><span class="metric-arrow" aria-hidden="true">↗</span></a>`).join("")}</div>
-  <div class="dashboard-quick"><div><span class="quick-icon">${icon("bell")}</span><div><strong>Never miss an update</strong><p>See unread campus updates and phone-alert settings.</p></div></div>${action("Open notifications", "notification-center", "outline")}</div>
+  <div class="alert-dashboard">
+    <div class="dashboard-quick"><div><span class="quick-icon">${icon("bell")}</span><div><span class="section-tag">STAY CONNECTED</span><strong>Phone notifications</strong><p data-push-label>Checking this device…</p></div></div>${action("Manage alerts","notifications","primary")}</div>
+    <button class="dashboard-inbox" type="button" data-action="notification-center"><span class="quick-icon">${icon("notice")}</span><span><strong data-unread-total>0</strong><small>Unread updates</small></span><span class="metric-arrow">↗</span></button>
+  </div>
+  <section class="quick-access"><div class="section-head"><h2>Quick access</h2><span class="meta">Your essentials</span></div><div class="quick-access-grid">
+    <a href="#announcements/meeting"><span class="quick-icon">${icon("calendar")}</span><strong>Meeting notices</strong><span>↗</span></a>
+    <a href="#announcements/minutes"><span class="quick-icon">${icon("notice")}</span><strong>Meeting minutes</strong><span>↗</span></a>
+    <a href="#organization"><span class="quick-icon">${icon("accounts")}</span><strong>Organization</strong><span>↗</span></a>
+    <a href="#account"><span class="quick-icon">${icon("user")}</span><strong>My account</strong><span>↗</span></a>
+  </div></section>
   <div class="section-grid">
     ${section("Upcoming events", "#events", eventList, "View all →")}
     ${section("Announcements", "#announcements", notices, "View all →")}
@@ -200,12 +209,12 @@ function requestStatus(state) {
   const status = application.status;
   const description = {
     pending: "Your registration is complete. An administrator will verify your details and assign your role. This screen refreshes automatically.",
-    approved: "Account role: User. Member classification: " + roleLabel(application) + ". You can view your attendance, join the member chat, and enable phone notifications.",
+    approved: "Account role: User. Member classification: " + roleLabel(application) + ". You can view your attendance, read campus updates, and enable phone notifications.",
     declined: "Your request was declined. Contact a YAPAC officer on campus if you need to discuss it.",
     suspended: "Your account is suspended. Contact a YAPAC officer about reactivating your access.",
   };
   const controls = status === "approved"
-    ? `<div class="button-row">${linkTo("chat", "Open member chat")}${action("Notifications", "notification-center")}</div>`
+    ? `<div class="button-row">${linkTo("announcements", "Campus updates")}${action("Notifications", "notification-center")}</div>`
     : status === "pending" ? `<div class="button-row">${refreshAccount()}${action("Enable approval alerts", "notifications", "primary")}${action("Install app", "install")}</div>` : refreshAccount();
   return `<section class="page-panel"><div class="approval-state ${html(status)}"><span class="metric-symbol">${icon(status === "approved" ? "user" : "notice")}</span><span class="status-label ${html(status)}">${html(accountStatuses[status])}</span></div><h2>${html(accountStatuses[status])}${status === "pending" ? " approval" : status === "approved" ? " · User account" : " account"}</h2><p>${html(description[status])}</p>${controls}</section>`;
 }
@@ -215,40 +224,8 @@ export function accountPage(state, isJoin = false) {
     ? title("Join YAPAC", "Get involved in dance, music, theater, and cultural presentations at SLSU Lucena.")
     : title("Your account", state.session ? html(state.session.user.email) : "Manage your YAPAC access.");
   const accountControls = !isJoin ? panel("Account settings", "Manage your password and notification preferences.",
-    `<div class="button-row">${action("Change password", "update-password")}${action("Notifications", "notification-center")}${action("Sign out", "signout")}</div>`) : "";
+    `<div class="button-row">${action("Change password", "update-password")}${action("Phone alerts", "notifications")}${action("Notifications", "notification-center")}${action("Sign out", "signout")}</div>`) : "";
   return heading + `<div class="account-grid">${requestStatus(state)}${accountControls}</div>`;
-}
-
-export function chatPage(state, room) {
-  const heading = title("Member chat", "Talk with YAPAC members and officers about campus activities.");
-  if (!state.officer && state.application?.status !== "approved") {
-    const text = state.application?.status === "pending" ? "An administrator is reviewing your account." : "Chat is available to approved members.";
-    return heading + panel("Approval required", text, linkTo("account", "Check account status"));
-  }
-  const tabs = Object.entries(rooms).map(([key, label]) =>
-    `<a href="#chat/${key}" class="tab" data-notification-key="chat-${key}"${room === key ? ' aria-current="page"' : ""}>${label}</a>`).join("");
-  return heading + `<section class="chat-shell" aria-label="Member chat">
-    <div class="chat-toolbar"><nav class="tab-list" aria-label="Chat rooms">${tabs}</nav>
-      <span id="chat-connection" class="connection-status" role="status">Connecting…</span></div>
-    <div class="chat-history" id="chat-history">
-      <button class="text-button" type="button" data-action="older-chat" id="older-chat" hidden>Load earlier messages</button>
-      <div id="chat-messages" class="messages" role="log" aria-label="Chat messages"></div>
-    </div>
-    <form class="chat-compose" data-form="chat">
-      <label class="field">Message<textarea name="body" maxlength="1200" required placeholder="Write a message…" rows="2"></textarea></label>
-      ${submit("Send message")}
-      ${feedback}
-    </form>
-  </section>`;
-}
-
-export function messageBubble(message, userId) {
-  const own = message.sender_id === userId;
-  return `<article class="message${own ? " mine" : ""}">
-    <div class="sender">${own ? "You" : html(message.sender_name)}
-      <time datetime="${html(message.created_at)}">${day(message.created_at)} · ${clock(message.created_at)}</time>
-    </div><p>${html(message.body)}</p>
-  </article>`;
 }
 
 function personBadge(name) {
@@ -344,7 +321,7 @@ export function officerPage(state, sectionName, attendanceView = {}) {
     <input type="search" id="attendance-search" value="${html(state.attendanceSearch)}" placeholder="Find a member" aria-label="Search member attendance">
   </label>` : "";
 
-  return heading + `${sectionName === "approvals" ? `<div class="admin-summary"><span class="metric-symbol">${icon("accounts")}</span><div><p class="meta">AWAITING REVIEW</p><strong id="approval-count">${state.officerData.approvals?.length ?? "—"}</strong></div><p>Verify a student’s identity before approving their account. Only administrators assign roles.</p></div>` : ""}<div class="admin-tools">
+  return heading + `<section class="broadcast-card"><span class="broadcast-icon">${icon("bell")}</span><div><span class="section-tag">ADMIN BROADCAST</span><h2>Send a reminder to everyone</h2><p>Publish an update and queue phone alerts for approved members and admins with enabled devices.</p></div>${action("Create reminder","new-reminder","gold")}</section>${sectionName === "approvals" ? `<div class="admin-summary"><span class="metric-symbol">${icon("accounts")}</span><div><p class="meta">AWAITING REVIEW</p><strong id="approval-count">${state.officerData.approvals?.length ?? "—"}</strong></div><p>Verify a student’s identity before approving their account. Only administrators assign roles.</p></div>` : ""}<div class="admin-tools">
     <nav class="tab-list" aria-label="Admin sections">${tabs}</nav>
   </div><section class="section-panel">
     <div class="admin-tools">${search}<div class="button-row">${action("Refresh", "refresh-officer")}${add}</div></div>
@@ -719,11 +696,18 @@ export function organizationPage(state) {
   </section>`;
 }
 
+export function reminderForm() {
+  return `<div class="reminder-preview"><span class="quick-icon">${icon("bell")}</span><div><strong>Broadcast to all members</strong><p>Approved members and administrators will see this reminder in Announcements. Registered devices receive a phone alert. The reminder title and message preview may appear on lock screens.</p></div></div>
+  <form data-form="reminder"><label class="field">Reminder title<input name="headline" required maxlength="100" placeholder="e.g. General assembly tomorrow"></label>
+  <label class="field">Message<textarea name="message" required maxlength="1000" rows="5" placeholder="What should everyone know?"></textarea></label>
+  <p class="form-note">Do not include private information.</p>${feedback}<div class="button-row">${action("Cancel","close-dialog")}<button type="submit" class="button button-primary">Review and send</button></div></form>`;
+}
+
 export function notificationCenter(snapshot, hasError = false) {
-  const total = Object.values(snapshot?.counts ?? {}).reduce((sum,n)=>sum+Number(n),0);
-  const items = snapshot?.items ?? [];
+  const total = Object.values(Object.fromEntries(Object.entries(snapshot?.counts ?? {}).filter(([key])=>!key.startsWith("chat-")))).reduce((sum,n)=>sum+Number(n),0);
+  const items = (snapshot?.items ?? []).filter(item=>!String(item.module).startsWith("chat-"));
   return `<div class="inbox-summary"><div><span class="section-tag">YOUR UPDATES</span><h3>${total} unread notification${total === 1 ? "" : "s"}</h3></div>
-    <div class="button-row">${action("Phone settings", "notifications")}${total ? action("Mark all as read", "read-all-notifications", "primary") : ""}</div></div>
+    <div class="button-row">${action("Phone alerts", "notifications")}${total ? action("Mark all as read", "read-all-notifications", "primary") : ""}</div></div>
     ${hasError ? `<p class="form-feedback">The notification center could not load. Ask your admin to apply the latest database update, or retry.</p>${action("Retry", "refresh-notifications")}` : ""}
     <div class="inbox-list">${items.length ? items.map(item => `<a class="inbox-item${item.read_at ? "" : " unread"}" data-notification-id="${html(item.id)}" href="#${html(safeNotificationRoute(item.route))}">
       <span class="inbox-icon">${icon(notificationIcons[item.module] || "bell")}</span><div class="inbox-copy">

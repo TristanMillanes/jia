@@ -1,7 +1,7 @@
 import {
   accountStatuses, activityKey, activityStatuses, asTimestamp, attendanceStatuses,
   disciplines, escapeHTML as html, eventCalendar, memberRoles, noticeKinds,
-  parseAccountsCsv, parseAttendanceCsv, rooms, notificationCount,
+  parseAccountsCsv, parseAttendanceCsv, notificationCount,
 } from "./content.js";
 import { config } from "./config.js";
 import * as api from "./backend.js";
@@ -24,7 +24,7 @@ const toastElement = document.getElementById("toast");
 const menu = document.getElementById("main-nav-links");
 const menuButton = document.querySelector(".menu-toggle");
 const contentViews = new Set(["home", "events", "announcements", "event", "notice"]);
-const allViews = new Set([...contentViews, "account", "join", "chat", "officer", "attendance", "organization"]);
+const allViews = new Set([...contentViews, "account", "join", "officer", "attendance", "organization"]);
 const adminSections = ["announcements", "events", "approvals", "applications", "roles", "attendance"];
 const blankContent = () => ({ events: [], announcements: [] });
 try {
@@ -46,7 +46,6 @@ const state = {
   officerData: {},
   officerError: {},
   search: { events: "", announcements: "" },
-  chat: null,
   attendance: null,
   attendanceError: false,
   attendanceDirectory: null,
@@ -57,6 +56,7 @@ const state = {
   accountSearch: "",
   notifications: { counts: {}, items: [], watermark: 0 },
   notificationError: false,
+  pushStatus: "checking",
   organization: { loaded: false, records: [], error: false },
 };
 const uuidPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -84,6 +84,9 @@ let notificationMarking = false;
 let organizationRequest;
 let noticePdfUrl;
 let notificationEpoch = 0;
+let pushSync = null;
+let lastPushSync = 0;
+let reminderRequest = null;
 
 function readRoute() {
   const [name = "home", param = "", target = "", activityId = ""] = location.hash.slice(1).split("/");
@@ -101,7 +104,6 @@ function filterFor({ name, param } = route) {
 }
 
 const adminTab = () => adminSections.includes(route.param) ? route.param : "announcements";
-const chatRoom = () => Object.hasOwn(rooms, route.param) ? route.param : "general";
 const memberAccess = () => Boolean(state.session && !state.accessLoading && !state.accessError && (state.officer || state.application?.status === "approved"));
 
 const personRoute = () => route.name === "officer" && adminTab() === "attendance" ? route.personId : "";
@@ -129,7 +131,6 @@ function renderPage(focus = false) {
   document.getElementById("app-header").hidden = !allowed;
   document.getElementById("app-footer").hidden = !allowed;
   document.getElementById("mobile-bottom").hidden = !allowed;
-  document.getElementById("mobile-chat-fab").hidden = !allowed || route.name === "chat";
   document.getElementById("signin-brand").hidden = allowed;
   gate.hidden = allowed;
   appView.hidden = !allowed;
@@ -160,8 +161,6 @@ function renderPage(focus = false) {
     return;
   }
 
-  const oldCompose = appView.querySelector('[data-form="chat"] textarea')?.value;
-  const previousScroll = appView.querySelector("#chat-history")?.scrollTop;
   const pages = {
     home: () => view.home(state),
     events: () => view.catalog("events", filterFor(), state.content, state.search.events),
@@ -170,7 +169,6 @@ function renderPage(focus = false) {
     notice: () => view.detail("notice", currentRecord(), state.connection === "loading"),
     join: () => view.accountPage(state, true),
     account: () => view.accountPage(state),
-    chat: () => view.chatPage(state, chatRoom()),
     officer: () => personRoute() ? view.individualAttendancePage(state, personRoute()) : view.officerPage(state, adminTab(), attendanceView()),
     attendance: () => view.attendancePage(state),
     organization: () => view.organizationPage(state),
@@ -190,13 +188,8 @@ function renderPage(focus = false) {
   const activeLink = menu.querySelector("[aria-current=page]");
   document.getElementById("nav-page-name").textContent = activeLink?.dataset.navLabel || activeLink?.textContent.trim() || "Your workspace";
   paintNotificationBadges();
+  paintPushStatus();
 
-  if (route.name === "chat" && state.chat?.room === chatRoom()) {
-    renderChat(state.chat, previousScroll === undefined);
-    const history = appView.querySelector("#chat-history");
-    if (history && previousScroll !== undefined) history.scrollTop = previousScroll;
-    if (oldCompose) appView.querySelector('[data-form="chat"] textarea').value = oldCompose;
-  }
   if (focus) {
     window.scrollTo({ top: 0, behavior: "instant" });
     main.focus({ preventScroll: true });
@@ -205,6 +198,10 @@ function renderPage(focus = false) {
 
 function clearMemberData() {
   notificationEpoch++;
+  state.pushStatus = "checking";
+  lastPushSync = 0;
+  pushSync = null;
+  reminderRequest = null;
   notificationRequest = null;
   notificationMarking = false;
   organizationRequest = null;
@@ -231,7 +228,6 @@ function clearMemberData() {
   state.accountSearch = "";
   state.search = { events: "", announcements: "" };
   officerRequests.clear();
-  stopChat();
   document.getElementById("print-area").replaceChildren();
 }
 
@@ -256,7 +252,7 @@ function setFeedback(form, message, success = false) {
   element.classList.toggle("success", success);
 }
 
-const editedForms = new Set(["record", "upload-accounts", "upload-attendance", "post-member-attendance", "activity-attendance", "activity-status", "signup", "application"]);
+const editedForms = new Set(["reminder", "record", "upload-accounts", "upload-attendance", "post-member-attendance", "activity-attendance", "activity-status", "signup", "application"]);
 const offeredInstall = new Set();
 let installCandidate;
 
@@ -461,6 +457,7 @@ async function refreshAccount({ quiet = false } = {}) {
     offerInstall();
   }
   syncPrivateView();
+  void syncPushDevice();
 }
 
 async function authChanged(event, session) {
@@ -504,7 +501,6 @@ function routeChanged() {
     return;
   }
   const next = readRoute();
-  if (state.chat && (next.name !== "chat" || next.param !== route.param)) stopChat();
   route = next;
   closeMenu();
   renderPage(true);
@@ -512,7 +508,7 @@ function routeChanged() {
     const missingDetail = ["event", "notice"].includes(route.name) && !currentRecord();
     if (missingDetail || Date.now() - lastContentLoad > 45000) void refreshContent();
   }
-  if (state.session && ["account", "join", "chat", "officer", "attendance"].includes(route.name) && !state.accessLoading) {
+  if (state.session && ["account", "join", "officer", "attendance"].includes(route.name) && !state.accessLoading) {
     void refreshAccount({ quiet: true });
   }
   if (route.name === "attendance") void refreshAttendance();
@@ -526,11 +522,6 @@ function syncPrivateView() {
   if (api.client && memberAccess() && route.name === "organization" && !state.organization.loaded && !state.organization.error) void refreshOrganization();
   if (api.client && route.name === "attendance" && memberAccess() && !state.attendance && !state.attendanceError) {
     void refreshAttendance();
-  }
-  if (api.client && route.name === "chat" && memberAccess()) {
-    startChat(chatRoom());
-  } else {
-    stopChat();
   }
   const person = personRoute();
   if (isActivityAttendance() && state.officer) void refreshActivityRoster();
@@ -613,83 +604,6 @@ function selectAttendanceActivity(select) {
   discardRosterChanges(() => { location.hash = "#officer/attendance/" + selected; });
 }
 
-function stopChat() {
-  if (!state.chat) return;
-  const active = state.chat;
-  state.chat = null;
-  active.stopListening?.();
-  clearInterval(active.poll);
-}
-
-function startChat(room) {
-  if (state.chat?.room === room) return;
-  stopChat();
-  const active = { room, messages: new Map(), initialized: false, loading: false, hasOlder: false, realtime: false, error: false };
-  state.chat = active;
-  active.stopListening = api.listenForChat(room, (message) => {
-    if (state.chat !== active || message.room !== room) return;
-    if (!active.messages.has(message.id)) {
-      active.messages.set(message.id, message);
-      renderChat(active, message.sender_id === state.session?.user.id);
-      void refreshNotifications(true);
-    }
-  }, (status) => {
-    if (state.chat !== active) return;
-    active.realtime = status === "SUBSCRIBED";
-    if (active.realtime) void refreshChat(active);
-    renderChat(active);
-  });
-  active.poll = setInterval(() => {
-    if (document.visibilityState === "visible" && !active.realtime) void refreshChat(active);
-  }, 12000);
-  void refreshChat(active);
-}
-
-function sortedMessages(active) {
-  return [...active.messages.values()].sort((left, right) => left.id - right.id);
-}
-
-function renderChat(active, scrollToEnd = false, preserveHistory = false) {
-  if (state.chat !== active) return;
-  const messages = document.getElementById("chat-messages");
-  if (!messages) return;
-  const history = document.getElementById("chat-history");
-  const beforeHeight = history.scrollHeight;
-  const beforeTop = history.scrollTop;
-  const nearEnd = beforeHeight - beforeTop - history.clientHeight < 65;
-  const entries = sortedMessages(active);
-  const fallback = active.error ? "Messages could not be loaded. Reconnect to try again."
-    : active.initialized ? "No messages yet. Start the conversation." : "Loading messages…";
-  messages.innerHTML = entries.length
-    ? entries.map((message) => view.messageBubble(message, state.session?.user.id)).join("")
-    : view.empty(fallback);
-  document.getElementById("older-chat").hidden = !active.hasOlder;
-  const connection = document.getElementById("chat-connection");
-  connection.textContent = active.realtime ? "Live" : active.initialized ? "Auto-refreshing" : "Connecting…";
-  connection.classList.toggle("online", active.realtime);
-  if (preserveHistory) history.scrollTop = beforeTop + history.scrollHeight - beforeHeight;
-  else if (scrollToEnd || nearEnd) history.scrollTop = history.scrollHeight;
-}
-
-async function refreshChat(active, before) {
-  if (active.loading || state.chat !== active) return;
-  active.loading = true;
-  try {
-    const items = await api.chatHistory(active.room, before);
-    if (state.chat !== active) return;
-    for (const item of items) active.messages.set(item.id, item);
-    if (!active.initialized || before !== undefined) active.hasOlder = items.length === api.CHAT_PAGE_SIZE;
-    active.error = false;
-    active.initialized = true;
-    renderChat(active, false, before !== undefined);
-  } catch {
-    active.error = true;
-    renderChat(active);
-  } finally {
-    active.loading = false;
-  }
-}
-
 function standalone() {
   return window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 }
@@ -714,8 +628,10 @@ async function installApp() {
 }
 
 function paintNotificationBadges() {
-  const counts = state.notifications.counts || {};
+  const counts = Object.fromEntries(Object.entries(state.notifications.counts || {}).filter(([key])=>!key.startsWith("chat-")));
   const total = Object.values(counts).reduce((sum,n)=>sum + Number(n),0);
+  document.querySelectorAll("[data-unread-total]").forEach(node=>node.textContent=total>99?"99+":String(total));
+  if(memberAccess()&&navigator.setAppBadge){(total?navigator.setAppBadge(total):navigator.clearAppBadge?.())?.catch?.(()=>{});}
   document.querySelectorAll("[data-nav], [data-notification-key], .notification-button").forEach(node => {
     const key = node.dataset.notificationKey || node.dataset.nav;
     const count = key ? notificationCount(counts,key) : total;
@@ -730,7 +646,6 @@ function paintNotificationBadges() {
     badge.textContent = count > 99 ? "99+" : String(count);
     badge.setAttribute("aria-label", count + " unread");
     if (node.classList.contains("notification-button")) node.setAttribute("aria-label", count ? "Notifications, " + count + " unread" : "Notifications");
-    if (node.id === "mobile-chat-fab") node.setAttribute("aria-label", count ? "Open chat, " + count + " unread" : "Open chat");
   });
 }
 
@@ -754,7 +669,6 @@ async function refreshOrganization() {
 }
 
 function activeNotificationScope() {
-  if (route.name === "chat") return {modules:["chat-" + chatRoom()]};
   if (route.name === "attendance") return {modules:["attendance"]};
   if (route.name === "events") return {modules:["events"]};
   if (route.name === "event" && currentRecord()) return {modules:["events"],destination:"event/" + route.param};
@@ -776,7 +690,6 @@ async function markVisibleNotifications(snapshot) {
   if (scope.destination && !(snapshot.items || []).some(item=>item.route===scope.destination&&!item.read_at)) return;
   const epoch = notificationEpoch;
   const routeHash = location.hash;
-  const activeChat = state.chat;
   notificationMarking = true;
   try {
     let ready = true;
@@ -787,10 +700,6 @@ async function markVisibleNotifications(snapshot) {
       if (pendingAttendance) await pendingAttendance.catch(()=>{});
       else await refreshAttendance();
       ready = Boolean(state.attendance) && !state.attendanceError;
-    } else if (route.name === "chat") {
-      if (!activeChat || activeChat.loading) return;
-      await refreshChat(activeChat);
-      ready = state.chat === activeChat && activeChat.initialized && !activeChat.error;
     } else if (route.name === "organization") {
       await refreshOrganization();
       ready = state.organization.loaded && !state.organization.error;
@@ -857,50 +766,85 @@ async function openNotificationCenter() {
   await refreshNotifications();
 }
 
-async function notificationSettings() {
-  const show = (body) => showDialog("notifications", "Phone notifications", body);
-  if (!api.client || !api.pushConfigured) {
-    show("<p>App notifications become available after the Supabase push setup is complete.</p>");
-    return;
-  }
-  if (!state.session || state.accessLoading || state.accessError || (!memberAccess() && state.application?.status !== "pending")) {
-    show('<p>Sign in with a pending or approved YAPAC account to enable notifications.</p>');
-    return;
-  }
-  if (!api.supportsPush()) {
-    show('<p>On iPhone or iPad, add YAPAC to your Home Screen from Safari, then open it from the app icon. On Android, open the HTTPS site in a browser that supports web push.</p>');
-    return;
-  }
-  show('<p role="status">Checking this device…</p>');
-  try {
-    const { local, registered } = await api.localPushStatus();
-    if (dialogKind !== "notifications") return;
-    if (registered && Notification.permission === "granted") {
-      show('<p>Notifications are on for this device. Chat, account approval, meeting, event, announcement and attendance updates can appear when YAPAC is closed.</p><div class="button-row">' + view.action("Turn off", "disable-push") + "</div>");
-      return;
-    }
-    const message = Notification.permission === "denied"
-      ? "Notifications are blocked on this device. Allow them in your device or browser settings, then try again."
-      : "Get phone alerts for chat, account approval, campus updates, events and attendance.";
-    show("<p>" + message + '</p><div class="button-row">' + view.action("Enable on this device", "enable-push", "primary")
-      + (local ? view.action("Clear device subscription", "disable-push") : "") + "</div>");
-  } catch (error) {
-    if (dialogKind === "notifications") show("<p>" + html(errorMessage(error)) + "</p>");
-  }
+const deviceLabels = {
+  checking:"Checking this device…",active:"Enabled on this device",off:"Tap to enable phone alerts",
+  blocked:"Blocked in your device settings",repair:"Reconnect your device",offline:"Offline · reconnect to check",
+  unsupported:"Install the app or use a supported browser",error:"Unable to verify · tap to retry",setup:"Admin setup required",
+};
+function paintPushStatus() {
+  document.querySelectorAll("[data-push-label]").forEach(node=>node.textContent=deviceLabels[state.pushStatus] || deviceLabels.checking);
+  document.querySelectorAll("[data-push-dot]").forEach(node=>node.dataset.status=state.pushStatus);
 }
-
-async function changePush(button, enable) {
-  button.disabled = true;
-  try {
-    if (enable) await api.enableDeviceNotifications();
-    else await api.disableDeviceNotifications();
-    showToast(enable ? "Notifications enabled on this device." : "Notifications turned off on this device.");
-    if (dialogKind === "notifications") await notificationSettings();
-  } catch (error) {
-    showToast(errorMessage(error));
-  } finally {
-    button.disabled = false;
+const canPush = () => state.session && !state.accessLoading && !state.accessError && (memberAccess() || state.application?.status==="pending");
+async function syncPushDevice(force = false) {
+  if (!canPush()) return;
+  if (pushSync) return pushSync;
+  if (!force && Date.now()-lastPushSync<60000) return;
+  const userId=state.session.user.id, epoch=notificationEpoch;
+  const job=(async()=>{
+    let status="setup";
+    try { if(api.client&&api.pushConfigured)status=(await api.repairDeviceNotifications(userId)).status; }
+    catch { status="error"; }
+    if(epoch===notificationEpoch&&state.session?.user.id===userId){
+      state.pushStatus=status;lastPushSync=Date.now();paintPushStatus();
+    }
+  })();
+  pushSync=job;
+  try{await job;}finally{if(pushSync===job)pushSync=null;}
+}
+function phoneStatusCard(status, detail="") {
+  return '<div class="phone-status-card" data-status="'+status+'"><span class="phone-status-icon">'+view.icon("bell")+'</span><div><span class="section-tag">THIS DEVICE</span><h3>'+html(deviceLabels[status]||deviceLabels.checking)+'</h3><p>'+html(detail)+'</p></div></div>';
+}
+async function notificationSettings() {
+  closeMenu();
+  const show=body=>showDialog("notifications","Phone notifications",body);
+  if(!canPush()){show("<p>Sign in with a pending or approved YAPAC account first.</p>");return;}
+  if(!api.client||!api.pushConfigured){show(phoneStatusCard("setup","Ask your admin to configure the push worker."));return;}
+  if(!api.supportsPush()){show(phoneStatusCard("unsupported","Android: open the HTTPS website in Chrome. iPhone/iPad: add YAPAC to your Home Screen, then open it from the app icon.")+view.action("Install app","install","primary"));return;}
+  show(phoneStatusCard("checking","Verifying browser permission and server registration."));
+  await syncPushDevice(true);
+  if(dialogKind!=="notifications"||!dialog.open)return;
+  const status=state.pushStatus;
+  if(status==="active"){
+    show(phoneStatusCard("active","Receive system alerts for reminders, announcements, meetings, events, account and attendance updates — even while the app is closed.")
+      +'<div class="button-row">'+view.action("Send test notification","test-push","primary")+view.action("Turn off","disable-push")+'</div><div id="push-test-result" class="push-test-result" role="status">Send a test, then wait up to a minute or two. Leave the app to check background delivery.</div><p class="form-note">Offline alerts are requested for up to 7 days; actual delivery depends on your device, browser and settings.</p>');
+    try{const info=await api.localPushStatus();const result=await api.pushTestStatus(info.endpoint);if(dialogKind==="notifications"&&dialog.open&&result)paintTestResult(result);}catch{}
+    return;
   }
+  const detail={blocked:"Allow notifications for YAPAC in your device/browser settings, then try again.",off:"Enable alerts to receive real phone notifications.",repair:"Your saved registration needs repair. Tap below to reconnect.",offline:"Connect to the internet and try again.",error:"Could not verify the device. Check your connection or ask your admin to check the push configuration."}[status]||"Enable notifications to continue.";
+  show(phoneStatusCard(status,detail)+'<div class="button-row">'+view.action(status==="repair"?"Repair notifications":"Enable notifications","enable-push","primary")+view.action("Check again","notifications")+'</div>');
+}
+function paintTestResult(result) {
+  const output=document.getElementById("push-test-result");
+  if(!output)return;
+  const age=Date.now()-new Date(result.requested_at).getTime();
+  const messages={queued:age>180000?"Still queued. Ask the admin to check the push worker and cron schedule.":"Test queued. Wait for the phone alert.",sent:"Push provider accepted the test. Check your notification shade or lock screen. Provider acceptance is not proof of device display.",retry:"Delivery is being retried. Ask your admin to check VAPID keys and worker logs if this persists.",gone:"This subscription expired. Enable notifications again.",failed:"The server/provider rejected the test. Check worker configuration and logs."};
+  output.textContent=messages[result.outcome||result.status]||"Test requested.";
+}
+async function sendPushTest(button){
+  button.disabled=true;
+  try{
+    paintTestResult(await api.requestPushTest());showToast("Test queued. Check your phone shortly.");
+    const user=state.session?.user.id,endpoint=(await api.localPushStatus()).endpoint;
+    for(let i=0;i<8;i++){
+      await new Promise(resolve=>setTimeout(resolve,15000));
+      if(dialogKind!=="notifications"||!dialog.open||state.session?.user.id!==user)break;
+      const result=await api.pushTestStatus(endpoint);
+      if(result)paintTestResult(result);
+      if(["sent","gone","failed"].includes(result?.outcome))break;
+    }
+  }catch(error){showToast(errorMessage(error));}finally{button.disabled=false;}
+}
+async function changePush(button,enable){
+  button.disabled=true;
+  try{
+    if(enable)await api.enableDeviceNotifications(state.session.user.id,state.pushStatus==="repair");
+    else {await pushSync;await api.disableDeviceNotifications();}
+    await pushSync;
+    await syncPushDevice(true);
+    showToast(enable?"Device registered for phone alerts. Send a test to verify.":"Phone alerts turned off on this device.");
+    if(dialogKind==="notifications")await notificationSettings();
+  }catch(error){showToast(errorMessage(error));}finally{button.disabled=false;}
 }
 
 async function editRecord(id, initialKind = "update", button) {
@@ -942,7 +886,9 @@ function updateNoticeFields(form) {
 
 async function commitSignout() {
   if (!api.client || !state.session) return;
+  await pushSync;
   if (api.supportsPush()) await api.disableDeviceNotifications().catch(() => {});
+  await navigator.clearAppBadge?.().catch?.(()=>{});
   await api.checked(api.client.auth.signOut({ scope: "local" }));
   await authChanged("SIGNED_OUT", null);
   closeMenu();
@@ -1062,6 +1008,8 @@ const actions = {
   "refresh-notifications": () => refreshNotifications(),
   "read-all-notifications": () => markNotificationRead(),
   "refresh-organization": refreshOrganization,
+  "test-push":sendPushTest,
+  "new-reminder":()=>{if(state.officer){closeMenu();showDialog("reminder","New reminder",view.reminderForm());}},
   "enable-push": (button) => changePush(button, true),
   "disable-push": (button) => changePush(button, false),
   "show-signin": () => {
@@ -1100,7 +1048,7 @@ const actions = {
     if (!account) return;
     confirmAction("Issue a temporary password?", "Verify " + account.full_name + "'s identity first. This replaces their current password. Share the new password privately.", "Reset password", async () => {
       const result = await api.adminResetPassword(account.user_id);
-      showDialog("password-result", "Temporary password", view.credentialsResult([result]));
+      if(state.officer)showDialog("password-result", "Password reset successful", view.credentialsResult([result]));
     });
   },
   "toggle-password": (button) => {
@@ -1151,12 +1099,6 @@ const actions = {
   "view-notice-document": viewCurrentNotice,
   "print-notice": printCurrentNotice,
   "copy-link": copyLink,
-  "older-chat": async (button) => {
-    if (!state.chat) return;
-    button.disabled = true;
-    await refreshChat(state.chat, sortedMessages(state.chat)[0]?.id);
-    button.disabled = false;
-  },
   signout: () => confirmAction("Sign out of YAPAC?",
     dirtyForm ? "Your unsaved changes will be lost. You will return to sign-in." : "You will return to the sign-in screen.",
     "Sign out", commitSignout),
@@ -1232,6 +1174,20 @@ async function submitRecord(values) {
 }
 
 const forms = {
+  reminder:async(values)=>{
+    if(!state.officer)throw new Error("Admin access required.");
+    const title=String(values.get("headline")||"").trim(),message=String(values.get("message")||"").trim();
+    if(!title||!message)throw new Error("Enter a title and message.");
+    const key=JSON.stringify([title,message]);
+    if(reminderRequest?.key!==key)reminderRequest={key,id:crypto.randomUUID()};
+    const requestId=reminderRequest.id;
+    confirmAction("Send to everyone?","This will publish the reminder and queue alerts for all eligible registered devices. An alert already sent cannot be recalled.","Send reminder",async()=>{
+      const result=await api.sendReminder(requestId,title,message);
+      reminderRequest=null;closeDialog();
+      showToast("Reminder published · "+result.members+" members/admins · "+result.devices+" registered devices queued.");
+      void refreshContent(true);void refreshOfficer(adminTab());void refreshNotifications();
+    });
+  },
   signin: async (values) => {
     const email = values.get("email").trim();
     const password = values.get("password");
@@ -1312,16 +1268,6 @@ const forms = {
     delete state.officerData.attendance;
     renderOfficerResults("roles");
     showToast("Account role updated.");
-  },
-  chat: async (values, form) => {
-    const body = values.get("body").trim();
-    const active = state.chat;
-    if (!active || !body) throw new Error("Write a message first.");
-    const message = await api.postMessage(active.room, body);
-    if (state.chat !== active) return;
-    active.messages.set(message.id, message);
-    if (form.elements.body.value.trim() === body) form.reset();
-    renderChat(active, true);
   },
   "upload-accounts": async () => {
     if (!state.officer || !csvRows.length) return;
@@ -1555,11 +1501,12 @@ dialog.addEventListener("close", () => {
 });
 
 window.addEventListener("hashchange", routeChanged);
+window.addEventListener("offline",()=>{if(canPush()){state.pushStatus="offline";paintPushStatus();}});
 window.addEventListener("online", () => {
+  void syncPushDevice(true);
   void refreshNotifications(true);
   void refreshContent(true);
   if (state.session) void refreshAccount({ quiet: true });
-  if (state.chat) void refreshChat(state.chat);
   if (route.name === "attendance") void refreshAttendance();
 });
 window.addEventListener("beforeinstallprompt", (event) => {
@@ -1572,10 +1519,10 @@ window.addEventListener("appinstalled", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
+  void syncPushDevice();
   void refreshNotifications(route.name !== "officer");
   if (state.session && !state.accessLoading) void refreshAccount({ quiet: true });
   if (api.client && memberAccess() && Date.now() - lastContentLoad > 45000) void refreshContent();
-  if (state.chat) void refreshChat(state.chat);
   if (route.name === "attendance") void refreshAttendance();
 });
 document.addEventListener("keydown", (event) => {
@@ -1591,13 +1538,14 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
     else if (route.name === "attendance") void refreshAttendance();
     else void refreshContent(true);
   });
-  void navigator.serviceWorker.register("./sw.js").catch(() => {
+  void navigator.serviceWorker.register("./sw.js", {updateViaCache:"none"}).catch(() => {
     // The website can still be used in a browser if its app features are unavailable.
   });
 }
 if (api.client) {
   setInterval(() => {
     if (memberAccess() && document.visibilityState === "visible") void refreshNotifications(route.name !== "officer");
+    if(canPush()&&document.visibilityState==="visible")void syncPushDevice();
   }, 12000);
   setInterval(() => {
     if (state.session && state.application?.status === "pending" && !state.accessLoading && document.visibilityState === "visible") void refreshAccount({ quiet: true });

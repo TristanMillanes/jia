@@ -1,3 +1,7 @@
+# YAPAC 3.0 update
+
+**Existing portal:** Follow [UPGRADE-V3.0.md](UPGRADE-V3.0.md) first. This release adds phone alert recovery/testing, admin broadcast reminders, a refreshed layout, repaired admin password-reset handling and removes Chat. The older V2 instructions below are historical setup references; do not rerun the initial schema on an existing migrated database.
+
 # YAPAC Member Portal
 
 Youth Alliance for Performing Arts and Culture · Southern Luzon State University, Lucena Campus

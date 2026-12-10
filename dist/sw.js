@@ -1,4 +1,4 @@
-const CACHE_VERSION = "8";
+const CACHE_VERSION = "9";
 const CACHE_PREFIX = "yapac-" + self.registration.scope + "-";
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const SHELL = [
@@ -49,16 +49,20 @@ self.addEventListener("push", (event) => {
   } catch {
     // A generic announcement is still visible if the payload cannot be read.
   }
+  if (!payload || typeof payload !== "object") payload = {};
   const isId = (value) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
   const announcementId = isId(payload.announcementId) ? payload.announcementId : "";
   const type = ["attendance", "account", "event", "inbox"].includes(payload.type) ? payload.type : "announcement";
   const eventId = isId(payload.eventId) ? payload.eventId : "";
-  const inboxRoute = /^(?:chat\/(?:general|rehearsals)|officer\/(?:approvals|applications|roles|attendance)|account|organization)$/.test(payload.route ?? "") ? payload.route : "home";
+  const inboxRoute = /^(?:officer\/(?:approvals|applications|roles|attendance)|account|attendance|organization|announcements(?:\/(?:meeting|minutes))?|events|(?:notice|event)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(payload.route ?? "") ? payload.route : "home";
   const notificationTag = isId(payload.dispatchId) ? payload.dispatchId : announcementId || "yapac-announcement";
-  event.waitUntil(self.registration.showNotification(payload.title || "YAPAC announcement", {
-    body: payload.body || "Open the app to read the latest announcements.",
+  event.waitUntil(self.registration.showNotification(typeof payload.title === "string" ? payload.title.slice(0,160) : "YAPAC update", {
+    body: typeof payload.body === "string" ? payload.body.slice(0,240) : "Open YAPAC to see the latest updates.",
     icon: new URL("./assets/icon-192.png", self.registration.scope).href,
     tag: notificationTag,
+    badge: new URL("./assets/icon-192.png", self.registration.scope).href,
+    renotify: true,
+    timestamp: Date.now(),
     data: { announcementId, eventId, type, inboxRoute },
   }));
 });
@@ -66,7 +70,7 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const { announcementId, attendance, eventId, type, inboxRoute } = event.notification.data ?? {};
-  const path = type === "inbox" ? "./#" + (/^(?:chat\/(?:general|rehearsals)|officer\/(?:approvals|applications|roles|attendance)|account|organization)$/.test(inboxRoute ?? "") ? inboxRoute : "home") : attendance || type === "attendance" ? "./#attendance" : type === "account" ? "./#account" : type === "event" ? (eventId ? "./#event/" + encodeURIComponent(eventId) : "./#events") : announcementId ? "./#notice/" + encodeURIComponent(announcementId) : "./#announcements";
+  const path = type === "inbox" ? "./#" + (/^(?:officer\/(?:approvals|applications|roles|attendance)|account|attendance|organization|announcements(?:\/(?:meeting|minutes))?|events|(?:notice|event)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(inboxRoute ?? "") ? inboxRoute : "home") : attendance || type === "attendance" ? "./#attendance" : type === "account" ? "./#account" : type === "event" ? (eventId ? "./#event/" + encodeURIComponent(eventId) : "./#events") : announcementId ? "./#notice/" + encodeURIComponent(announcementId) : "./#announcements";
   const destination = new URL(path, self.registration.scope).href;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

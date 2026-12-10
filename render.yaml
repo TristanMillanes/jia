@@ -2,7 +2,7 @@ services:
   - type: web
     name: yapac-portal
     runtime: static
-    buildCommand: node --input-type=module --check < dist/app.js && node --input-type=module --check < dist/backend.js && node --input-type=module --check < dist/views.js
+    buildCommand: npm run build
     staticPublishPath: ./dist
     headers:
       - path: /sw.js

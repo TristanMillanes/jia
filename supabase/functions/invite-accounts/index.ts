@@ -39,11 +39,14 @@ Deno.serve(async (request) => {
     return Response.json({ error: "Account management needs the YAPAC_SITE_URL configuration." }, { status: 503 });
   }
 
-  const redirect = new URL(siteUrl);
+  // Configure the exact production origin(s), separated by commas, without wildcards.
+  let allowedOrigins: string[];
+  try { allowedOrigins = siteUrl.split(",").map(value => new URL(value.trim()).origin); }
+  catch { return Response.json({ error: "YAPAC_SITE_URL must contain valid site URLs." }, { status: 503 }); }
   const origin = request.headers.get("Origin");
-  if (origin && origin !== redirect.origin) return new Response(null, { status: 403 });
+  if (origin && !allowedOrigins.includes(origin)) return new Response(null, { status: 403 });
   const cors = {
-    "Access-Control-Allow-Origin": redirect.origin,
+    "Access-Control-Allow-Origin": origin ?? allowedOrigins[0],
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "authorization, apikey, x-client-info, content-type, x-supabase-api-version",
     Vary: "Origin",
@@ -77,13 +80,21 @@ Deno.serve(async (request) => {
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(userId)) return reply({ error: "Invalid account." }, 400);
       // Never let this endpoint change an admin password, including the caller's.
       const { data: targetOfficer, error: targetError } = await admin.from("yapac_officers").select("user_id").eq("user_id", userId).maybeSingle();
-      if (targetError || targetOfficer || userId === identity.user.id) return reply({ error: "Admin password resets must be handled in the Supabase dashboard." }, 403);
+      if (targetError) return reply({error:"Unable to verify the target member's system role."},503);
+      if (targetOfficer || userId === identity.user.id) return reply({ error: "Admin password resets must be handled in the Supabase dashboard." }, 403);
       const { data: application, error: applicationError } = await admin.from("yapac_applications").select("email").eq("user_id", userId).maybeSingle();
-      if (applicationError || !application) return reply({ error: "Member account not found." }, 404);
+      if (applicationError) return reply({error:"Unable to find the member profile."},503);
+      if (!application) return reply({error:"Member account not found."},404);
+      const {data: target,error: lookupError}=await admin.auth.admin.getUserById(userId);
+      if(lookupError || !target.user || target.user.id!==userId || !target.user.email)
+        return reply({error:"The linked sign-in account could not be verified."},404);
       const password = temporaryPassword();
-      const { error } = await admin.auth.admin.updateUserById(userId, { password });
-      if (error) return reply({ error: "Unable to reset the member password." }, 400);
-      return reply({ result: { email: application.email, status: "reset", message: "Temporary password issued.", password } });
+      const {data:updated,error}=await admin.auth.admin.updateUserById(userId,{password});
+      if(error || updated?.user?.id!==userId) {
+        console.warn("Password reset failed",error?.code ?? "missing_user",error?.status ?? 0);
+        return reply({error:"Auth rejected the password reset. " + (error?.code ? "Error: "+error.code+"." : "No confirmed account update.")},502);
+      }
+      return reply({result:{email:updated.user.email ?? target.user.email,status:"reset",message:"Password successfully replaced in Supabase Auth. Use this temporary password at the next sign-in.",password}});
     }
     rows = parseRows(body.accounts);
   } catch (error) {

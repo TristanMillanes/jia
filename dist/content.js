@@ -199,5 +199,5 @@ export function notificationCount(counts, key) {
   return (groups[key] || [key]).reduce((sum, item)=>sum + (Number(counts?.[item]) || 0), 0);
 }
 export function safeNotificationRoute(route) {
-  return /^(?:chat\/(?:general|rehearsals)|officer\/(?:approvals|applications|roles|attendance)|account|attendance|organization|announcements(?:\/(?:meeting|minutes))?|events|(?:notice|event)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(route ?? "") ? route : "home";
+  return /^(?:officer\/(?:approvals|applications|roles|attendance)|account|attendance|organization|announcements(?:\/(?:meeting|minutes))?|events|(?:notice|event)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(route ?? "") ? route : "home";
 }

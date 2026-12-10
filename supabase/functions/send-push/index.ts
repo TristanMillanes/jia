@@ -17,6 +17,7 @@ interface Delivery {
   notification_type?: "announcement" | "attendance" | "event" | "account" | "inbox";
   event_id?: string | null;
   notification_route?: string | null;
+  notification_body?: string | null;
   title: string;
   endpoint: string;
   p256dh: string;
@@ -61,7 +62,7 @@ async function rpc(projectUrl: string, serviceKey: string, name: string, args: o
 }
 
 async function deliver(job: Delivery, vapidDetails: VapidDetails): Promise<Outcome> {
-  if (!isPushEndpoint(job.endpoint)) return "gone";
+  if (!isPushEndpoint(job.endpoint)) { console.warn("Unsupported push provider endpoint"); return "failed"; }
   const dispatchId = job.dispatch_id ?? job.announcement_id;
   if (!dispatchId) return "failed";
   const type = job.notification_type ?? "announcement";
@@ -73,7 +74,7 @@ async function deliver(job: Delivery, vapidDetails: VapidDetails): Promise<Outco
       keys: { p256dh: job.p256dh, auth: job.auth_secret },
     }, JSON.stringify({
       title: "YAPAC · " + job.title,
-      body: bodies[type] ?? bodies.announcement,
+      body: job.notification_body || (bodies[type] ?? bodies.announcement),
       type,
       eventId: job.event_id,
       route: job.notification_route,
@@ -81,9 +82,9 @@ async function deliver(job: Delivery, vapidDetails: VapidDetails): Promise<Outco
       dispatchId,
     }), {
       vapidDetails,
-      TTL: 12 * 60 * 60,
+      TTL: 7 * 24 * 60 * 60,
       topic: dispatchId.replaceAll("-", ""),
-      urgency: "normal",
+      urgency: "high",
       timeout: 5500,
     });
     return "sent";
@@ -92,7 +93,7 @@ async function deliver(job: Delivery, vapidDetails: VapidDetails): Promise<Outco
     if (status === 404 || status === 410) return "gone";
     if (!status || status === 408 || status === 429 || status >= 500) return "retry";
     console.warn("Push provider rejected a delivery with HTTP", status);
-    return "failed";
+    return status === 401 || status === 403 ? "retry" : "failed";
   }
 }
 
@@ -114,6 +115,7 @@ Deno.serve(async (request) => {
   }
 
   try {
+    webpush.setVapidDetails(subject, publicKey, privateKey);
     const jobs: Delivery[] = JSON.parse(await rpc(projectUrl, serviceKey, "yapac_claim_push_jobs", {}));
     const summary = { sent: 0, gone: 0, retry: 0, failed: 0, finalizeErrors: 0 };
     const concurrency = 10;
